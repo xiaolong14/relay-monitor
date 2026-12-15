@@ -366,6 +366,29 @@ label{display:block;margin:9px 0 4px;color:var(--sub);font-size:10.5px;font-weig
 .svg-score.is-bad{color:var(--red)}
 .svg-score.is-na{color:var(--sub);font-weight:400}
 .svg-retry .lucide{width:11px;height:11px}
+#svgGenerationTable{min-width:1080px}
+#svgGenerationTable th,#svgGenerationTable td{padding:6px 8px}
+#svgGenerationTable .svg-error{max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.svg-more-btn,.svg-annotate-btn{min-width:0;padding-inline:7px}
+.svg-more-btn .lucide,.svg-annotate-btn .lucide{width:11px;height:11px}
+.svg-more-btn[aria-expanded="true"] .lucide{transform:rotate(180deg)}
+.svg-annotate-btn.is-marked{color:var(--red);background:var(--danger-bg);border-color:rgba(169,59,46,.42)}
+.svg-annotate-btn.is-marked:hover{background:var(--danger-hover);border-color:rgba(169,59,46,.6)}
+.svg-more-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:5px 16px;text-align:left}
+.svg-more-item{display:flex;gap:6px;min-width:0;font-size:10.5px;line-height:1.45}
+.svg-more-item>span{flex:none;color:var(--sub)}
+.svg-more-item>b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:550}
+.svg-more-item.wide{grid-column:1/-1}
+.svg-more-item.wide>b{white-space:normal;overflow:visible;line-height:1.5}
+.svg-more-empty{color:var(--sub);font-size:10.5px}
+.svg-sample-filters{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin:0 0 9px}
+.svg-sample-filters select{width:auto;min-width:128px}
+.svg-sample-filters input[type=date]{width:138px}
+#svgSampleTable{min-width:920px}
+#svgSampleTable th,#svgSampleTable td{padding:6px 8px}
+#svgSampleTable .note-cell{max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.svg-sample-count{font:10px var(--font-type);color:var(--sub);font-weight:400;margin-left:4px}
+
 
 /* ---------- 模型拉取反馈 ---------- */
 .relay-model-cell{min-width:200px!important}
@@ -602,6 +625,26 @@ dialog .form2 .row{gap:6px}
     <p class="muted" id="svgMonitorState">正在读取动画监控状态…</p>
     <div class="table-wrap"><table id="svgGenerationTable"></table></div>
   </div>
+  <div class="card" id="svgSampleCard">
+    <div class="section-head">
+      <div>
+        <h2><i data-lucide="archive"></i>样本库<span class="svg-sample-count" id="svgSampleCount">0 条</span></h2>
+        <p class="muted">人工标记「这次不对」的画面会连同评分渲染图、原始 SVG、评分模型与口径一起快照留存；后续重新评分不会覆盖已有样本。</p>
+      </div>
+      <button class="btn btn-sm" type="button" onclick="loadSvgSamples()"><i data-lucide="refresh-cw"></i>刷新</button>
+    </div>
+    <div class="svg-sample-filters">
+      <select id="svgSampleRelay" aria-label="按渠道筛选样本"><option value="">全部渠道</option></select>
+      <select id="svgSampleModel" aria-label="按模型筛选样本"><option value="">全部模型</option></select>
+      <input type="date" id="svgSampleStart" aria-label="样本开始日期">
+      <span class="muted">至</span>
+      <input type="date" id="svgSampleEnd" aria-label="样本结束日期">
+      <button class="btn btn-sm btn-primary" type="button" onclick="loadSvgSamples()"><i data-lucide="filter"></i>筛选</button>
+      <button class="btn btn-sm" type="button" onclick="exportSvgSamples()"><i data-lucide="download"></i>导出 JSONL</button>
+      <button class="btn btn-sm" type="button" onclick="resetSvgSampleFilters()">重置</button>
+    </div>
+    <div class="table-wrap"><table id="svgSampleTable"></table></div>
+  </div>
 </section>
 
 <!-- ===================== 中转站管理 ===================== -->
@@ -817,6 +860,22 @@ dialog .form2 .row{gap:6px}
   <p class="svg-preview-dialog-note">点击外侧区域或按 Esc 缩小返回表格</p>
 </dialog>
 
+<!-- 人工标注 / 样本备注 -->
+<dialog id="svgAnnotateDlg" aria-labelledby="svgAnnotateTitle">
+  <h2 id="svgAnnotateTitle" style="margin-top:0">已标记这次不对</h2>
+  <p class="muted" id="svgAnnotateMeta" style="margin:0 0 4px"></p>
+  <label for="svgAnnotateNote">备注（一句话，可留空）</label>
+  <input id="svgAnnotateNote" maxlength="200" placeholder="如：车轮悬空、鹈鹕比例明显异常">
+  <p class="muted" style="margin:8px 0 0">标注时已自动留存评分渲染图、原始 SVG、分数、绘画/评分模型、渠道、推理强度、提示词、生图参数与评分口径，可在样本库查看或导出。</p>
+  <div class="row" style="margin-top:14px;justify-content:space-between">
+    <button class="btn btn-sm btn-danger" id="svgAnnotateRemove" type="button" onclick="removeSvgAnnotation()"><i data-lucide="trash-2"></i>取消标注</button>
+    <div class="row" style="gap:8px">
+      <button class="btn" type="button" onclick="closeSvgAnnotate()">关闭</button>
+      <button class="btn btn-primary" type="button" onclick="saveSvgAnnotationNote()"><i data-lucide="save"></i>保存备注</button>
+    </div>
+  </div>
+</dialog>
+
 <div id="toast"></div>
 
   <p class="svg-preview-dialog-note" id="svgPreviewComment" hidden></p>
@@ -833,7 +892,10 @@ let svgRequestPending = false; // 仅拦截尚未返回的重复点击，不阻�
 let svgInitialized = false;    // 动画页按需初始化，避免仪表盘首屏触发无关请求
 const relayModelCache = new Map(); // 渠道 -> 最近一次上游模型列表
 const svgRowSignatures = new Map(); // 按记录缓存，避免轮询重载未变化的 SVG iframe
+const expandedSvgRows = new Set(); // 已展开「更多」参数的生成记录
 let lastSvgPreviewTrigger = null;
+let svgGenerationRows = [];    // 最近一次生成列表，供展开行与标注弹窗复用
+let svgAnnotateTarget = null;  // 当前备注弹窗对应的记录
 const expandedStations = new Set();  // 已展开「每次评测明细」的站点
 
 /** 展开/收起某站的每次评测明细 */
@@ -1056,10 +1118,12 @@ async function initSvgPage(){
     svgInitialized = true;
     await loadSvgRelayOptions();
     await loadSvgGenerations();
+    await loadSvgSamples();
     startSvgPolling();
   } else {
     await loadSvgRelayOptions();
     await loadSvgGenerations();
+    await loadSvgSamples();
   }
 }
 
@@ -1231,18 +1295,21 @@ async function loadSvgGenerations(){
       : '<i data-lucide="wand-sparkles"></i>立即生成动画';
   }
   const rows = data.items || [];
+  svgGenerationRows = rows;
   const table = $('svgGenerationTable');
   if(!table.tHead || !table.tBodies.length){
-    table.innerHTML = '<thead><tr><th>动画预览</th><th>生成渠道</th><th>模型</th><th>状态</th><th>触发方式</th><th>请求时间</th><th>分数</th><th>耗时</th><th>说明</th></tr></thead><tbody></tbody>';
+    table.innerHTML = '<thead><tr><th>动画预览</th><th>渠道</th><th>绘画模型</th><th>评分模型</th><th>分数</th><th>推理强度</th><th>状态</th><th>操作</th></tr></thead><tbody></tbody>';
   }
   const body = table.tBodies[0];
+  // 展开行只含文本，重建成本低；先清空可让主行排序逻辑保持简单。
+  body.querySelectorAll('.svg-more-row').forEach(node => node.remove());
   const nextSignatures = new Map();
   const desiredIds = new Set();
   const existingRows = new Map([...body.querySelectorAll('tr[data-svg-generation-id]')]
     .map(node => [node.dataset.svgGenerationId, node]));
   if(!rows.length){
     if(!body.querySelector('[data-svg-empty]')){
-      body.innerHTML = '<tr data-svg-empty="true"><td colspan="9" class="muted">暂无生成记录，点击「立即生成动画」开始。</td></tr>';
+      body.innerHTML = '<tr data-svg-empty="true"><td colspan="8" class="muted">暂无生成记录，点击「立即生成动画」开始。</td></tr>';
     }
   } else {
     if(body.querySelector('[data-svg-empty]')){
@@ -1260,12 +1327,7 @@ async function loadSvgGenerations(){
     const relayLabel = escapeHtml(row.relay_label);
     const relayName = escapeHtml(row.relay);
     const model = escapeHtml(row.model_id);
-    const preview = row.status === 'completed'
-      ? `<div class="svg-preview-trigger" role="button" tabindex="0" data-svg-preview-id="${id}" data-svg-preview-title="${escapeHtml(`${row.relay_label} · ${row.model_id}`)}" data-svg-preview-time="${escapeHtml(formatSvgTime(row.completed_at))}" data-svg-preview-score="${scoreText}" data-svg-preview-comment="${escapeHtml(row.score_comment || '')}" aria-label="点击放大播放 ${relayLabel} 生成的鹈鹕骑车动画"><iframe class="svg-preview" src="/api/svg-generations/${id}/preview" title="${relayLabel} 生成的鹈鹕骑车动画" sandbox loading="lazy"></iframe><span class="svg-preview-hint">点击放大播放</span></div>`
-      : `<div class="svg-preview-empty"><i data-lucide="${icon}" class="${row.status==='generating'?'spin':''}"></i>${row.status==='failed' ? '未生成' : label}</div>`;
-    const attempts = Math.max(1, Number(row.attempts) || 1);
-    const retryCount = attempts - 1;
-    // 分数标注评分依据，渲染失败直接显示原因。
+    const scoreModel = row.score_model ? escapeHtml(row.score_model) : '';
     const scoreValue = row.status === 'completed' && row.score !== null && row.score !== undefined
       ? Number(row.score) : NaN;
     const scoreText = Number.isFinite(scoreValue) ? scoreValue.toFixed(1) : '';
@@ -1273,37 +1335,54 @@ async function loadSvgGenerations(){
     const basis = row.score_label || (row.score_is_legacy ? '旧评分口径' : '实际画面评分');
     const basisLabel = row.score_fallback_relay ? `${basis} · 备用渠道 ${row.score_fallback_relay}` : basis;
     const unscoredLabel = row.review_basis === 'render-failed' ? basisLabel : '—';
+    const preview = row.status === 'completed'
+      ? `<div class="svg-preview-trigger" role="button" tabindex="0" data-svg-preview-id="${id}" data-svg-preview-title="${escapeHtml(`${row.relay_label} · ${row.model_id}`)}" data-svg-preview-time="${escapeHtml(formatSvgTime(row.completed_at))}" data-svg-preview-score="${scoreText}" data-svg-preview-comment="${escapeHtml(row.score_comment || '')}" aria-label="点击放大播放 ${relayLabel} 生成的鹈鹕骑车动画"><iframe class="svg-preview" src="/api/svg-generations/${id}/preview" title="${relayLabel} 生成的鹈鹕骑车动画" sandbox loading="lazy"></iframe><span class="svg-preview-hint">点击放大播放</span></div>`
+      : `<div class="svg-preview-empty"><i data-lucide="${icon}" class="${row.status==='generating'?'spin':''}"></i>${row.status==='failed' ? '未生成' : label}</div>`;
+    const attempts = Math.max(1, Number(row.attempts) || 1);
+    const retryCount = attempts - 1;
     const scoreCell = scoreText
       ? `<span class="svg-score ${scoreClass}" title="${escapeHtml(basisLabel)}">${scoreText} 分</span><div class="muted">${escapeHtml(basisLabel)}</div>`
       : `<span class="svg-score is-na">${escapeHtml(unscoredLabel)}</span>`;
+    const reviewModelCell = scoreModel
+      ? `<span class="model-chip" title="${escapeHtml(row.score_model)}">${scoreModel}</span>`
+      : '<span class="muted">—</span>';
+    const reasoning = row.draw_reasoning_effort || '';
+    const reasoningCell = reasoning
+      ? `<span class="tag tag-code" title="${escapeHtml(reasoningLevelLabel(reasoning))}">${escapeHtml(reasoningShortLabel(reasoning))}</span>`
+      : '<span class="muted">未记录</span>';
     const retryHint = row.status === 'failed'
       ? `上游临时故障，自动重试 ${retryCount} 次仍未成功`
       : (row.status === 'completed'
           ? `上游临时故障，自动重试 ${retryCount} 次后成功`
           : `上游临时故障，正在第 ${attempts} 次重试，耗时持续累计`);
     const retryLabel = row.status === 'failed'
-      ? `自动重试 ${retryCount} 次仍失败`
-      : (row.status === 'completed' ? `自动重试 ${retryCount} 次后成功` : `重试中 · 第 ${attempts} 次`);
+      ? `重试 ${retryCount} 次仍失败`
+      : (row.status === 'completed' ? `重试 ${retryCount} 次后成功` : `重试中 · 第 ${attempts} 次`);
     const retryBadge = retryCount > 0
       ? `<div class="svg-retry" title="${escapeHtml(retryHint)}"><i data-lucide="refresh-cw"></i>${escapeHtml(retryLabel)}</div>`
       : '';
     const beginAt = row.started_at || (row.status === 'queued' ? '' : row.requested_at);
     const elapsed = `<span class="svg-elapsed${row.status === 'generating' ? ' is-live' : ''}" data-svg-elapsed data-begin="${escapeHtml(beginAt)}" data-end="${escapeHtml(row.completed_at || '')}">${escapeHtml(formatElapsed(beginAt, row.completed_at))}</span>`;
-    const note = row.status === 'failed'
-      ? `${retryBadge}<span class="svg-error">${escapeHtml(row.error_detail || '渠道没有返回可用 SVG')}</span><div class="muted">${row.failure_log_available
-          ? `<a href="/api/svg-generations/${id}/failure-log">下载完整失败日志</a>`
-          : '该记录未保留原始日志'}</div>`
-      : `${retryBadge}<div>${row.status === 'completed' ? '动画可播放' : '等待渠道返回动画'}</div>${reviewNote}`;
-    const reviewNote = row.score_comment
-      ? `<div class="muted">评分：${escapeHtml(row.score_comment)}</div>`
+    const errorLine = row.status === 'failed'
+      ? `<div class="svg-error" title="${escapeHtml(row.error_detail || '渠道没有返回可用 SVG')}">${escapeHtml(row.error_detail || '渠道没有返回可用 SVG')}</div>`
       : '';
-    const triggerLabel = row.trigger === 'scheduled' ? '自动监控'
-      : (row.trigger === 'validation' ? '开发验证' : '手动生成');
-    const html = `<tr data-svg-generation-id="${id}"><td>${preview}</td><td><b>${relayLabel}</b><div class="muted">${relayName}</div></td>
+    const annotate = row.status === 'completed'
+      ? (row.review_pending
+          ? '<span class="muted" title="评分完成后即可标注，避免样本缺少分数与评分模型">评分中…</span>'
+          : `<button class="btn btn-sm svg-annotate-btn${row.annotation ? ' is-marked' : ''}" type="button" data-svg-annotate="${id}" data-annotated="${row.annotation ? '1' : '0'}" title="${row.annotation ? `已标注：${escapeHtml(row.annotation.note || '无备注')}；点击补充备注或取消` : '一键标记这次不对，并留存评分证据'}"><i data-lucide="flag"></i>${row.annotation ? '已标注' : '标不对'}</button>`)
+      : '';
+    const html = `<tr data-svg-generation-id="${id}"><td>${preview}</td>
+      <td><b>${relayLabel}</b><div class="muted">${relayName}</div></td>
       <td><span class="model-chip" title="${model}">${model}</span></td>
-      <td><span class="svg-state ${css}"><i data-lucide="${icon}" class="${row.status==='generating'?'spin':''}"></i>${label}</span></td>
-      <td>${triggerLabel}</td><td>${escapeHtml(formatSvgTime(row.requested_at))}</td>
-      <td>${scoreCell}</td><td>${elapsed}</td><td>${note}</td></tr>`;
+      <td>${reviewModelCell}</td>
+      <td>${scoreCell}</td>
+      <td>${reasoningCell}</td>
+      <td><span class="svg-state ${css}"><i data-lucide="${icon}" class="${row.status==='generating'?'spin':''}"></i>${label}</span>
+        <div class="svg-elapsed${row.status === 'generating' ? ' is-live' : ''}" data-svg-elapsed data-begin="${escapeHtml(beginAt)}" data-end="${escapeHtml(row.completed_at || '')}">${escapeHtml(formatElapsed(beginAt, row.completed_at))}</div>
+        ${retryBadge}${errorLine}</td>
+      <td><div class="row" style="gap:4px;justify-content:center">
+        <button class="btn btn-sm svg-more-btn" type="button" data-svg-more="${id}" aria-expanded="${expandedSvgRows.has(id) ? 'true' : 'false'}" title="展开生图参数、评分口径与标注信息"><i data-lucide="chevron-down"></i>更多</button>
+        ${annotate}</div></td></tr>`;
     const holder = document.createElement('tbody');
     holder.innerHTML = html;
     const replacement = holder.firstElementChild;
@@ -1324,12 +1403,248 @@ async function loadSvgGenerations(){
       cursor = node.nextElementSibling;
     }
   }
+  renderSvgDetailRows();
   svgRowSignatures.clear();
   for(const [id, signature] of nextSignatures) svgRowSignatures.set(id, signature);
   // 按钮状态每轮都会同步；图标需要重新把新插入的 data-lucide 节点转换为 SVG。
   // refreshIcons 不会触碰未变化的 iframe，因此不会重置已完成动画。
   refreshIcons();
   return data;
+}
+
+/** 展开行里的小字段；值过长时用 title 保留完整内容。 */
+function svgMoreItem(label, value, options = {}){
+  const text = value === null || value === undefined || value === '' ? '—' : String(value);
+  return `<div class="svg-more-item${options.wide ? ' wide' : ''}"><span>${escapeHtml(label)}</span><b title="${escapeHtml(text)}">${escapeHtml(text)}</b></div>`;
+}
+
+/** 生成记录的「更多」内容：其余参数与证据入口，不撑高主表格行。 */
+function svgDetailHtml(row){
+  const id = String(Number(row.id));
+  const params = row.generation_params || {};
+  const attempts = Math.max(1, Number(row.attempts) || 1);
+  const triggerLabel = row.trigger === 'scheduled' ? '自动监控'
+    : (row.trigger === 'validation' ? '开发验证' : '手动生成');
+  const evidence = [];
+  if(row.render_available){
+    evidence.push(`<a href="/api/svg-generations/${id}/render" target="_blank" rel="noopener">查看评分渲染图</a>`);
+  }
+  if(row.failure_log_available){
+    evidence.push(`<a href="/api/svg-generations/${id}/failure-log">下载完整失败日志</a>`);
+  }
+  if(!evidence.length) evidence.push('无');
+  const annotationText = row.annotation
+    ? `${formatSvgTime(row.annotation.created_at)} · ${row.annotation.annotator}${row.annotation.note ? `：${row.annotation.note}` : '（无备注）'}`
+    : '未标注';
+  return `<tr class="detail-row svg-more-row" data-svg-more-for="${id}"><td colspan="8"><div class="svg-more-grid">
+    ${svgMoreItem('生成渠道', `${row.relay_label}（${row.relay}）`)}
+    ${svgMoreItem('协议', params.protocol)}
+    ${svgMoreItem('触发方式', triggerLabel)}
+    ${svgMoreItem('请求时间', formatSvgTime(row.requested_at))}
+    ${svgMoreItem('完成时间', formatSvgTime(row.completed_at))}
+    ${svgMoreItem('耗时', formatElapsed(row.started_at || row.requested_at, row.completed_at))}
+    ${svgMoreItem('自动重试', `${attempts - 1} 次`)}
+    ${svgMoreItem('输出预算', params.max_tokens ? `${params.max_tokens} Token` : '')}
+    ${svgMoreItem('输入预算', params.max_input_tokens ? `${params.max_input_tokens} Token` : '')}
+    ${svgMoreItem('API 超时', params.api_timeout_minutes ? `${params.api_timeout_minutes} 分钟` : '')}
+    ${svgMoreItem('评分渠道', row.score_relay_label)}
+    ${svgMoreItem('评分推理强度', row.review_reasoning_effort)}
+    ${svgMoreItem('评分口径', row.score_label)}
+    ${svgMoreItem('评分版本', row.rubric_version)}
+    ${svgMoreItem('评分时间', formatSvgTime(row.score_reviewed_at))}
+    ${svgMoreItem('标注信息', annotationText, {wide: true})}
+    ${svgMoreItem('评分评语', row.score_comment, {wide: true})}
+    ${svgMoreItem('评分问题', (row.score_problems || []).join('；'), {wide: true})}
+    ${svgMoreItem('绘图提示词', row.draw_prompt_preview
+      ? `${row.draw_prompt_preview}（共 ${row.draw_prompt_length} 字，完整内容随样本留存）`
+      : '', {wide: true})}
+    ${row.error_detail ? svgMoreItem('失败原因', row.error_detail, {wide: true}) : ''}
+    <div class="svg-more-item wide"><span>证据</span><b>${evidence.join(' · ')}</b></div>
+  </div></td></tr>`;
+}
+
+/** 按当前展开集合重建「更多」行；主行 iframe 不受影响。 */
+function renderSvgDetailRows(){
+  const table = $('svgGenerationTable');
+  const body = table?.tBodies?.[0];
+  if(!body) return;
+  body.querySelectorAll('.svg-more-row').forEach(node => node.remove());
+  for(const row of svgGenerationRows){
+    const id = String(Number(row.id));
+    if(!expandedSvgRows.has(id)) continue;
+    const main = body.querySelector(`tr[data-svg-generation-id="${id}"]`);
+    if(!main) continue;
+    const holder = document.createElement('tbody');
+    holder.innerHTML = svgDetailHtml(row);
+    main.after(holder.firstElementChild);
+  }
+}
+
+/** 切换某条记录的参数详情，不触发整表重绘。 */
+function toggleSvgMore(button){
+  const id = button.dataset.svgMore;
+  if(expandedSvgRows.has(id)) expandedSvgRows.delete(id);
+  else expandedSvgRows.add(id);
+  button.setAttribute('aria-expanded', expandedSvgRows.has(id) ? 'true' : 'false');
+  renderSvgDetailRows();
+  refreshIcons();
+}
+
+/** 从最近一次生成列表中找到记录。 */
+function svgRowById(id){
+  return svgGenerationRows.find(row => String(Number(row.id)) === String(id)) || null;
+}
+
+/** 一键标注；已标注的记录改为打开备注弹窗，不打断当前浏览。 */
+async function markSvgWrong(button){
+  const id = button.dataset.svgAnnotate;
+  if(button.dataset.annotated === '1'){
+    openSvgAnnotateDialog(id);
+    return;
+  }
+  button.disabled = true;
+  try{
+    await api(`/api/svg-generations/${id}/annotation`, {method:'POST', body:JSON.stringify({note:''})});
+    toast('已标记这次不对，证据已留存；点「已标注」可补备注或取消');
+    await loadSvgGenerations();
+    await loadSvgSamples();
+  }catch(e){
+    toast('标注失败：'+e.message);
+    button.disabled = false;
+  }
+}
+
+/** 打开备注弹窗；证据在首次标注时已固定，这里只改文字。 */
+function openSvgAnnotateDialog(id, note = null, meta = ''){
+  const row = svgRowById(id);
+  const currentNote = note === null ? (row?.annotation?.note || '') : note;
+  const metaText = meta || (row ? `#${id} · ${row.relay_label} · ${row.model_id}` : `#${id}`);
+  svgAnnotateTarget = {generationId: String(id)};
+  $('svgAnnotateTitle').textContent = '已标记这次不对';
+  $('svgAnnotateMeta').textContent = metaText;
+  $('svgAnnotateNote').value = currentNote;
+  $('svgAnnotateRemove').classList.remove('hidden');
+  if(!$('svgAnnotateDlg').open) $('svgAnnotateDlg').showModal();
+  $('svgAnnotateNote').focus();
+}
+
+function closeSvgAnnotate(){
+  if($('svgAnnotateDlg').open) $('svgAnnotateDlg').close();
+}
+
+async function saveSvgAnnotationNote(){
+  if(!svgAnnotateTarget) return;
+  const note = $('svgAnnotateNote').value.trim();
+  try{
+    await api(`/api/svg-generations/${svgAnnotateTarget.generationId}/annotation`, {
+      method:'PATCH', body:JSON.stringify({note}),
+    });
+    toast('备注已保存，证据保持标注时的快照');
+    closeSvgAnnotate();
+    await loadSvgGenerations();
+    await loadSvgSamples();
+  }catch(e){
+    toast('保存备注失败：'+e.message);
+  }
+}
+
+async function removeSvgAnnotation(){
+  if(!svgAnnotateTarget) return;
+  if(!confirm('取消标注会删除这条样本留存的渲染图与快照，确定继续？')) return;
+  try{
+    await api(`/api/svg-generations/${svgAnnotateTarget.generationId}/annotation`, {method:'DELETE'});
+    toast('已取消标注并清理样本证据');
+    closeSvgAnnotate();
+    await loadSvgGenerations();
+    await loadSvgSamples();
+  }catch(e){
+    toast('取消标注失败：'+e.message);
+  }
+}
+
+/** 组装样本库筛选条件，列表与导出共用。 */
+function svgSampleQuery(){
+  const params = new URLSearchParams();
+  const relay = $('svgSampleRelay')?.value;
+  const model = $('svgSampleModel')?.value;
+  const start = $('svgSampleStart')?.value;
+  const end = $('svgSampleEnd')?.value;
+  if(relay) params.set('relay', relay);
+  if(model) params.set('model', model);
+  if(start) params.set('start', start);
+  if(end) params.set('end', end);
+  return params.toString();
+}
+
+/** 保留筛选值的同时刷新下拉选项。 */
+function syncSvgSampleOptions(select, values, placeholder){
+  if(!select) return;
+  const current = select.value;
+  select.innerHTML = `<option value="">${placeholder}</option>` + values.map(value => {
+    const option = typeof value === 'string' ? {value, label:value} : value;
+    return `<option value="${escapeHtml(option.value)}">${escapeHtml(option.label)}</option>`;
+  }).join('');
+  if([...select.options].some(option => option.value === current)) select.value = current;
+}
+
+async function loadSvgSamples(){
+  try{
+    const query = svgSampleQuery();
+    const data = await api('/api/svg-annotations' + (query ? `?${query}` : ''));
+    const filters = data.filters || {};
+    syncSvgSampleOptions($('svgSampleRelay'), filters.relays || [], '全部渠道');
+    syncSvgSampleOptions($('svgSampleModel'), filters.models || [], '全部模型');
+    $('svgSampleCount').textContent = `${data.items?.length ?? 0} 条`;
+    const table = $('svgSampleTable');
+    table.innerHTML = `<thead><tr><th>标注时间</th><th>渠道</th><th>绘画模型</th><th>评分模型</th><th>分数</th><th>备注</th><th>证据</th><th>操作</th></tr></thead><tbody></tbody>`;
+    const body = table.tBodies[0];
+    if(!data.items?.length){
+      body.innerHTML = '<tr><td colspan="8" class="muted">还没有样本；在生成记录中点「标不对」即可留存第一条证据。</td></tr>';
+      refreshIcons();
+      return;
+    }
+    body.innerHTML = data.items.map(item => {
+      const score = item.score === null || item.score === undefined ? NaN : Number(item.score);
+      const scoreText = Number.isFinite(score) ? score.toFixed(1) : '';
+      const scoreClass = !scoreText ? 'is-na' : (score >= 90 ? 'is-good' : (score >= 70 ? 'is-mid' : 'is-bad'));
+      const renderLink = item.render_available
+        ? `<a href="/api/svg-annotations/${item.id}/render" target="_blank" rel="noopener">渲染图</a>`
+        : '<span class="muted">无渲染图</span>';
+      const note = item.note || '';
+      return `<tr data-svg-sample-id="${item.id}">
+        <td>${escapeHtml(formatSvgTime(item.updated_at || item.created_at))}<div class="muted">${escapeHtml(item.annotator)}</div></td>
+        <td><b>${escapeHtml(item.relay_label)}</b><div class="muted">${escapeHtml(item.relay)}</div></td>
+        <td><span class="model-chip" title="${escapeHtml(item.draw_model)}">${escapeHtml(item.draw_model || '未记录')}</span><div class="muted">推理 ${escapeHtml(item.draw_reasoning_effort ? reasoningShortLabel(item.draw_reasoning_effort) : '未记录')}</div></td>
+        <td><span class="model-chip" title="${escapeHtml(item.review_model)}">${escapeHtml(item.review_model || '未记录')}</span><div class="muted">${escapeHtml(item.score_label || '未评分')}</div></td>
+        <td><span class="svg-score ${scoreClass}">${scoreText || '—'}</span>${item.rubric_version ? `<div class="muted">v${escapeHtml(item.rubric_version)}</div>` : ''}</td>
+        <td class="note-cell" title="${escapeHtml(note)}">${escapeHtml(note || '—')}</td>
+        <td>${renderLink} · <a href="/api/svg-annotations/${item.id}/svg" target="_blank" rel="noopener">SVG</a></td>
+        <td><button class="btn btn-sm" type="button" data-svg-sample-edit="${item.generation_id}" data-svg-sample-note="${escapeHtml(note)}" data-svg-sample-meta="${escapeHtml(`#${item.generation_id} · ${item.relay_label} · ${item.draw_model}`)}"><i data-lucide="pencil"></i>备注</button></td>
+      </tr>`;
+    }).join('');
+    refreshIcons();
+  }catch(e){
+    toast('样本库加载失败：'+e.message);
+  }
+}
+
+function exportSvgSamples(){
+  const query = svgSampleQuery();
+  const link = document.createElement('a');
+  link.href = '/api/svg-annotations/export' + (query ? `?${query}` : '');
+  link.rel = 'noopener';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  toast('正在导出 JSONL（含 SVG 与渲染图）');
+}
+
+function resetSvgSampleFilters(){
+  ['svgSampleRelay', 'svgSampleModel', 'svgSampleStart', 'svgSampleEnd'].forEach(id => {
+    const node = $(id);
+    if(node) node.value = '';
+  });
+  loadSvgSamples();
 }
 
 /** 用户主动生成：与自动监控共用后台任务和状态门禁。 */
@@ -1394,13 +1709,29 @@ function closeSvgPreview(){
 // 使用表格事件委托，兼容实时轮询重建行节点。
 $('svgGenerationTable').addEventListener('click', event => {
   const trigger = event.target.closest('.svg-preview-trigger');
-  if(trigger) openSvgPreview(trigger);
+  if(trigger){
+    openSvgPreview(trigger);
+    return;
+  }
+  const more = event.target.closest('.svg-more-btn');
+  if(more){
+    toggleSvgMore(more);
+    return;
+  }
+  const annotate = event.target.closest('.svg-annotate-btn');
+  if(annotate) markSvgWrong(annotate);
 });
 $('svgGenerationTable').addEventListener('keydown', event => {
   const trigger = event.target.closest('.svg-preview-trigger');
   if(trigger && (event.key === 'Enter' || event.key === ' ')){
     event.preventDefault();
     openSvgPreview(trigger);
+  }
+});
+$('svgSampleTable').addEventListener('click', event => {
+  const button = event.target.closest('[data-svg-sample-edit]');
+  if(button){
+    openSvgAnnotateDialog(button.dataset.svgSampleEdit, button.dataset.svgSampleNote, button.dataset.svgSampleMeta);
   }
 });
 $('svgPreviewDlg').addEventListener('click', event => {
@@ -1410,6 +1741,10 @@ $('svgPreviewDlg').addEventListener('close', () => {
   $('svgPreviewFrame').src = 'about:blank';
   if(lastSvgPreviewTrigger?.isConnected) lastSvgPreviewTrigger.focus();
   lastSvgPreviewTrigger = null;
+});
+$('svgAnnotateDlg').addEventListener('close', () => { svgAnnotateTarget = null; });
+$('svgAnnotateDlg').addEventListener('click', event => {
+  if(event.target === $('svgAnnotateDlg')) closeSvgAnnotate();
 });
 
 // 生成中记录的耗时由独立计时器每秒刷新，不受 2 秒轮询间隔影响。
@@ -1608,6 +1943,12 @@ function reasoningLevelLabel(value){
   return {xhigh:'极高（xhigh）', high:'高（high）', medium:'中（medium）', low:'低（low）',
     minimal:'最低（minimal）', max:'最高（max）', none:'关闭推理／思考（none）',
     default:'使用模型默认值'}[value] || value;
+}
+
+/** 表格内只显示中文短档位，完整说明放在 title。 */
+function reasoningShortLabel(value){
+  return {xhigh:'极高', high:'高', medium:'中', low:'低',
+    minimal:'最低', max:'最高', none:'关闭', default:'默认'}[value] || value;
 }
 
 /** 协议切换只展示该协议支持的推理等级，并保留本次弹窗内的选择。 */
@@ -1871,11 +2212,6 @@ function collectSvgWindows(){
   }));
 }
 
-/** 读取并回填设置表单 */
-async function loadSettings(){
-  const s = await api('/api/settings');
-  $('s_enabled').checked = s.schedule_enabled;
-  $('s_time').value = s.schedule_time;
 /** 回填 AI 评分的主渠道和备用渠道。 */
 async function loadReviewRelays(selected, fallback){
   const select = $('s_svg_review_relay');
@@ -1889,6 +2225,11 @@ async function loadReviewRelays(selected, fallback){
   fallbackSelect.value = fallback || '';
 }
 
+/** 读取并回填设置表单 */
+async function loadSettings(){
+  const s = await api('/api/settings');
+  $('s_enabled').checked = s.schedule_enabled;
+  $('s_time').value = s.schedule_time;
   $('s_baseline').value = s.baseline_days;
   $('s_minhist').value = s.min_history_days;
   $('s_drop').value = s.drop_threshold;
@@ -1903,11 +2244,6 @@ async function loadReviewRelays(selected, fallback){
   $('s_svg_enabled').checked = s.svg_monitor_enabled;
   $('s_svg_interval').value = s.svg_interval_minutes;
   renderSvgWindows(s.svg_time_windows);
-}
-
-/** 保存设置 */
-async function saveSettings(){
-  const outputTokens = Number($('s_tokens').value);
   $('s_svg_prompt').value = s.svg_drawing_prompt || '';
   $('s_svg_review_enabled').checked = s.svg_review_enabled;
   $('s_svg_review_model').value = s.svg_review_model || '';
@@ -1915,6 +2251,11 @@ async function saveSettings(){
   $('s_svg_review_retry_count').value = s.svg_review_retry_count ?? 2;
   $('s_svg_review_prompt').value = s.svg_review_prompt || '';
   await loadReviewRelays(s.svg_review_relay, s.svg_review_fallback_relay);
+}
+
+/** 保存设置 */
+async function saveSettings(){
+  const outputTokens = Number($('s_tokens').value);
   const inputTokens = Number($('s_input_tokens').value);
   if(!Number.isSafeInteger(outputTokens) || outputTokens < 1 || !Number.isSafeInteger(inputTokens) || inputTokens < 1){
     return toast('输出 Token 和输入 Token 预算请输入正整数');
@@ -1927,11 +2268,6 @@ async function saveSettings(){
   if(!svgWindows.length) return toast('请至少添加一个动画监控时间段');
   if(svgWindows.some(w => !w.start || !w.end)) return toast('请填写完整的监控时间段');
   if(svgWindows.some(w => w.start === w.end)) return toast('时间段的开始和结束时间不能相同');
-  const body = {
-    schedule_enabled:$('s_enabled').checked, schedule_time:$('s_time').value||'09:00',
-    baseline_days:+$('s_baseline').value||7, min_history_days:+$('s_minhist').value||3,
-    drop_threshold:+$('s_drop').value||8, max_tokens:outputTokens, max_input_tokens:inputTokens,
-    api_timeout_minutes:apiTimeout,
   const drawingPrompt = $('s_svg_prompt').value.trim();
   const svgReviewRetryCount = $('s_svg_review_retry_count').valueAsNumber;
   if(!Number.isSafeInteger(svgReviewRetryCount) || svgReviewRetryCount < 0){
@@ -1942,6 +2278,11 @@ async function saveSettings(){
   if(reviewRelay && reviewRelay === fallbackRelay){
     return toast('主评分渠道和备用评分渠道必须不同');
   }
+  const body = {
+    schedule_enabled:$('s_enabled').checked, schedule_time:$('s_time').value||'09:00',
+    baseline_days:+$('s_baseline').value||7, min_history_days:+$('s_minhist').value||3,
+    drop_threshold:+$('s_drop').value||8, max_tokens:outputTokens, max_input_tokens:inputTokens,
+    api_timeout_minutes:apiTimeout,
     reasoning_effort:$('s_reasoning').value,
     anthropic_reasoning_effort:$('s_anthropic_reasoning').value,
     concurrency:+$('s_conc').value||5, concurrency_fallback:1,
@@ -1949,11 +2290,6 @@ async function saveSettings(){
     svg_monitor_enabled:$('s_svg_enabled').checked,
     svg_interval_minutes:Math.max(1,Math.min(1440,+$('s_svg_interval').value||30)),
     svg_time_windows:svgWindows,
-  };
-  await api('/api/settings', {method:'PUT', body:JSON.stringify(body)});
-  toast('设置已保存');
-}
-
     svg_drawing_prompt:drawingPrompt,
     svg_review_enabled:$('s_svg_review_enabled').checked,
     svg_review_relay:reviewRelay,
@@ -1962,11 +2298,16 @@ async function saveSettings(){
     svg_review_reasoning_effort:$('s_svg_review_reasoning').value,
     svg_review_retry_count:svgReviewRetryCount,
     svg_review_prompt:$('s_svg_review_prompt').value,
+  };
+  await api('/api/settings', {method:'PUT', body:JSON.stringify(body)});
+  toast('设置已保存');
+  // 重新读取设置：提示词留空时后端会回填内置文本，页面立即展示实际生效的内容。
+  await loadSettings();
+}
+
 /* ---------------- 启动 ---------------- */
 applyTheme(document.documentElement.dataset.theme || 'dark', false);
 refreshIcons();
-  // 重新读取设置：提示词留空时后端会回填内置文本，页面立即展示实际生效的内容。
-  await loadSettings();
 initDash();
 </script>
 </body>

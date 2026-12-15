@@ -706,6 +706,10 @@ def init_db():
                completed_at TEXT,
                score REAL,
                score_detail TEXT,
+               reasoning_effort TEXT,
+               draw_prompt TEXT,
+               generation_params TEXT,
+               scored_at TEXT,
                attempts INTEGER NOT NULL DEFAULT 1)"""
     )
     # 旧表迁移：补充自动重试次数列，历史记录统一按 1 次尝试计。
@@ -717,10 +721,53 @@ def init_db():
     for column, ddl in (
         ("score", "ALTER TABLE svg_generations ADD COLUMN score REAL"),
         ("score_detail", "ALTER TABLE svg_generations ADD COLUMN score_detail TEXT"),
+        ("reasoning_effort", "ALTER TABLE svg_generations ADD COLUMN reasoning_effort TEXT"),
+        ("draw_prompt", "ALTER TABLE svg_generations ADD COLUMN draw_prompt TEXT"),
+        ("generation_params", "ALTER TABLE svg_generations ADD COLUMN generation_params TEXT"),
+        ("scored_at", "ALTER TABLE svg_generations ADD COLUMN scored_at TEXT"),
     ):
         if column not in svg_cols:
             con.execute(ddl)
             print(f"[svg] 数据迁移：已为生成记录补充 {column} 列")
+    # 人工标注样本：创建时把评估时看到的成品图、SVG 与评分元数据整体快照，
+    # 后续重新评分只更新生成记录，不会回写这里的证据。
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS svg_annotations(
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               generation_id INTEGER NOT NULL UNIQUE,
+               created_at TEXT NOT NULL,
+               updated_at TEXT,
+               annotator TEXT NOT NULL,
+               note TEXT NOT NULL DEFAULT '',
+               relay TEXT,
+               relay_label TEXT,
+               draw_model TEXT,
+               draw_reasoning_effort TEXT,
+               draw_prompt TEXT,
+               generation_params TEXT,
+               protocol TEXT,
+               requested_at TEXT,
+               generated_at TEXT,
+               trigger TEXT,
+               attempts INTEGER,
+               score REAL,
+               score_detail TEXT,
+               scored_at TEXT,
+               review_model TEXT,
+               review_relay TEXT,
+               review_relay_label TEXT,
+               review_reasoning_effort TEXT,
+               rubric_version TEXT,
+               score_label TEXT,
+               svg_content TEXT,
+               svg_sha256 TEXT,
+               render_path TEXT,
+               render_sha256 TEXT)"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS ix_svg_annotations_created "
+        "ON svg_annotations(created_at)"
+    )
     # 同一渠道同一时间只允许一条活动任务，避免重复请求造成重复扣费。
     # 先收敛旧版本可能写入的重复活动记录，再建立 SQLite 部分唯一索引。
     duplicates = con.execute(
