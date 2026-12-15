@@ -12,13 +12,17 @@
 """
 
 import datetime
+import base64
 import concurrent.futures
+import hashlib
 import json
+import shutil
 import sqlite3
 import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Literal
 
@@ -260,11 +264,14 @@ def _svg_state_update(**values):
 
 def _svg_row_status(con, generation_id, status, **values):
     """更新单条 SVG 记录，并保留每个状态节点的时间。"""
+    columns = {row[1] for row in con.execute("PRAGMA table_info(svg_generations)")}
     fields = ["status=?"]
     params = [status]
     for key in ("started_at", "completed_at", "svg_content", "error_detail", "attempts",
-                "score", "score_detail"):
-        if key in values:
+                "score", "score_detail", "scored_at", "reasoning_effort",
+                "draw_prompt", "generation_params"):
+        # 兼容尚未迁移的旧库：缺少新列时跳过，不让状态更新整体失败。
+        if key in values and key in columns:
             fields.append(f"{key}=?")
             params.append(values[key])
     params.append(generation_id)
@@ -277,6 +284,45 @@ def _svg_row_status(con, generation_id, status, **values):
 def _svg_failure_log_path(generation_id):
     """日志路径只由数据库记录 ID 生成，下载接口不接受外部文件路径。"""
     return monitor.DATA_DIR / "svg-failures" / f"{int(generation_id)}.log"
+
+
+def _svg_render_path(generation_id):
+    """评分时送审的成品图按记录 ID 落盘，供人工复核与标注快照复制。"""
+    return monitor.DATA_DIR / "svg-renders" / f"{int(generation_id)}.png"
+
+
+def _svg_sample_root():
+    return monitor.DATA_DIR / "svg-samples"
+
+
+def _save_svg_render(generation_id, image):
+    """原子写入评分渲染图；只接受真实 PNG，避免把异常字节当成证据。"""
+    if not isinstance(image, (bytes, bytearray)) or not bytes(image).startswith(b"\x89PNG\r\n\x1a\n"):
+        return None
+    path = _svg_render_path(generation_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(f".{path.name}.tmp")
+    temp.write_bytes(bytes(image))
+    temp.replace(path)
+    return path
+
+
+def _table_exists(con, name):
+    return con.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,),
+    ).fetchone() is not None
+
+
+def _load_json(value):
+    """解析数据库中的 JSON 文本；历史脏数据按空对象处理，不影响页面。"""
+    if not value:
+        return {}
+    try:
+        parsed = json.loads(value)
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
 
 
 def _record_svg_worker_failure(generation_id, relay, exc):
@@ -347,9 +393,11 @@ def _review_svg(generation_id, svg, settings):
     if fallback_name and not fallback_relay:
         print(f"[svg] 记录 #{generation_id} 备用评分渠道不存在：{fallback_name}")
     model = (settings.get("svg_review_model") or "").strip() or (review_relay or {}).get("model", "")
+    review_effort = settings.get("svg_review_reasoning_effort") or "low"
     meta = {
         "mechanism": "ai-rendered-image-review", "relay": relay_name,
         "relay_label": (review_relay or {}).get("label", ""), "model": model,
+        "review_reasoning_effort": review_effort,
         "rubric_version": svg_review.REVIEW_RUBRIC_VERSION,
     }
     if not review_relay:
@@ -369,6 +417,12 @@ def _review_svg(generation_id, svg, settings):
             "render_error": render_error,
         }, ensure_ascii=False)
 
+    # 渲染图是人工复核与样本标注的核心证据，评分成功与否都先落盘。
+    try:
+        _save_svg_render(generation_id, preview_image)
+    except OSError as exc:
+        print(f"[svg] 记录 #{generation_id} 评分渲染图保存失败：{type(exc).__name__}")
+
     try:
         result = svg_review.review_svg(
             review_relay, prompt=settings.get("svg_review_prompt"),
@@ -385,6 +439,8 @@ def _review_svg(generation_id, svg, settings):
         result["rubric_version"] = "custom" if custom_prompt else svg_review.REVIEW_RUBRIC_VERSION
         result["review_prompt_type"] = "custom" if custom_prompt else "default"
         result["mechanism"] = "ai-rendered-image-review"
+        result["review_reasoning_effort"] = review_effort
+        result["reviewed_at"] = datetime.datetime.now().isoformat(timespec="seconds")
         print(f"[svg] 记录 #{generation_id} 成品图评分：模型={model}，"
               f"评分渠道={result.get('relay', relay_name)}，"
               f"规则={result['rubric_version']}，分数={result['score']}，"
@@ -442,15 +498,357 @@ def _score_metadata(score_detail):
     }
 
 
+SVG_ANNOTATION_NOTE_LIMIT = 200
+SVG_ANNOTATION_COLUMNS = (
+    "generation_id", "created_at", "updated_at", "annotator", "note",
+    "relay", "relay_label", "draw_model", "draw_reasoning_effort", "draw_prompt",
+    "generation_params", "protocol", "requested_at", "generated_at", "trigger", "attempts",
+    "score", "score_detail", "scored_at", "review_model", "review_relay",
+    "review_relay_label", "review_reasoning_effort", "rubric_version", "score_label",
+    "svg_content", "svg_sha256", "render_path", "render_sha256",
+)
+
+
+def _normalize_annotation_note(note):
+    """备注只留一句，避免把样本库变成自由文本仓库。"""
+    return str(note or "").strip()[:SVG_ANNOTATION_NOTE_LIMIT]
+
+
+def _annotation_summary(row):
+    """标注列表只返回索引信息；SVG 和评分明细走证据接口或导出。"""
+    detail = _load_json(row["score_detail"])
+    render_path = row["render_path"] or ""
+    render_file = (monitor.DATA_DIR / render_path) if render_path else None
+    return {
+        "id": row["id"],
+        "generation_id": row["generation_id"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"] or row["created_at"],
+        "annotator": row["annotator"],
+        "note": row["note"] or "",
+        "relay": row["relay"] or "",
+        "relay_label": row["relay_label"] or row["relay"] or "",
+        "draw_model": row["draw_model"] or "",
+        "draw_reasoning_effort": row["draw_reasoning_effort"] or "",
+        "review_model": row["review_model"] or "",
+        "review_relay": row["review_relay"] or "",
+        "review_relay_label": row["review_relay_label"] or row["review_relay"] or "",
+        "review_reasoning_effort": row["review_reasoning_effort"] or "",
+        "score": row["score"],
+        "score_label": row["score_label"] or "",
+        "rubric_version": row["rubric_version"] or "",
+        "scored_at": row["scored_at"] or detail.get("reviewed_at") or "",
+        "score_comment": str(detail.get("comment") or "").strip()[:160],
+        "generation_params": _load_json(row["generation_params"]),
+        "svg_sha256": row["svg_sha256"] or "",
+        "render_sha256": row["render_sha256"] or "",
+        "render_available": bool(render_file and render_file.is_file()),
+    }
+
+
+def _annotation_filter(relay="", model="", start="", end=""):
+    """构造样本库筛选条件；日期按自然日闭区间处理。"""
+    clauses, params = [], []
+    relay = (relay or "").strip()
+    if relay:
+        clauses.append("relay=?")
+        params.append(relay)
+    model = (model or "").strip()
+    if model:
+        clauses.append("(draw_model=? OR review_model=?)")
+        params.extend([model, model])
+    try:
+        if start:
+            start_date = datetime.date.fromisoformat(start)
+            clauses.append("created_at>=?")
+            params.append(f"{start_date.isoformat()}T00:00:00")
+        if end:
+            end_date = datetime.date.fromisoformat(end)
+            clauses.append("created_at<?")
+            params.append(f"{(end_date + datetime.timedelta(days=1)).isoformat()}T00:00:00")
+    except ValueError:
+        raise HTTPException(400, "日期格式应为 YYYY-MM-DD") from None
+    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    return where, params
+
+
+def _remove_sample_files(render_path):
+    """只删除由本服务创建、位于样本目录内的证据文件。"""
+    if not render_path:
+        return
+    root = _svg_sample_root().resolve()
+    target = (monitor.DATA_DIR / render_path).resolve()
+    if root in target.parents and target.parent.is_dir():
+        shutil.rmtree(target.parent, ignore_errors=True)
+
+
+def create_svg_annotation(generation_id, note=""):
+    """一键标注：把当前生成记录的评分证据整体快照到独立样本目录。"""
+    con = get_con()
+    try:
+        con.row_factory = sqlite3.Row
+        row = con.execute(
+            """SELECT id, relay, relay_label, model_id, status, trigger, svg_content,
+                      requested_at, completed_at, score, score_detail, attempts,
+                      reasoning_effort, draw_prompt, generation_params, scored_at
+               FROM svg_generations WHERE id=?""",
+            (generation_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "生成记录不存在")
+        if row["status"] != "completed" or not row["svg_content"]:
+            raise HTTPException(409, "只有生成完成的记录可以标注")
+        existing = con.execute(
+            "SELECT id FROM svg_annotations WHERE generation_id=?", (generation_id,),
+        ).fetchone()
+        if existing:
+            # 重复点击视为补充/修改备注，已有证据快照保持不变。
+            return _save_annotation_note(con, generation_id, note)
+
+        now = datetime.datetime.now().isoformat(timespec="seconds")
+        detail = _load_json(row["score_detail"])
+        params = _load_json(row["generation_params"])
+        metadata = _score_metadata(row["score_detail"])
+        svg = row["svg_content"] or ""
+
+        render_bytes = None
+        render_path = None
+        try:
+            source = _svg_render_path(generation_id)
+            if source.is_file():
+                render_bytes = source.read_bytes()
+        except OSError as exc:
+            print(f"[svg] 记录 #{generation_id} 读取评分渲染图失败：{type(exc).__name__}")
+        if render_bytes:
+            token = uuid.uuid4().hex
+            render_path = f"svg-samples/{token}/render.png"
+            destination = monitor.DATA_DIR / render_path
+            try:
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                temp = destination.with_name(f".{destination.name}.tmp")
+                temp.write_bytes(render_bytes)
+                temp.replace(destination)
+            except OSError as exc:
+                print(f"[svg] 记录 #{generation_id} 样本渲染图保存失败：{type(exc).__name__}")
+                render_path = None
+
+        values = (
+            generation_id, now, now, "手动标注", _normalize_annotation_note(note),
+            row["relay"], row["relay_label"], row["model_id"], row["reasoning_effort"] or "",
+            row["draw_prompt"] or "", row["generation_params"] or "", params.get("protocol", ""),
+            row["requested_at"], row["completed_at"], row["trigger"], row["attempts"],
+            row["score"], row["score_detail"] or "", row["scored_at"] or detail.get("reviewed_at") or "",
+            detail.get("model") or "", detail.get("relay") or "",
+            detail.get("relay_label") or detail.get("relay") or "",
+            detail.get("review_reasoning_effort") or "",
+            metadata["rubric_version"], metadata["score_label"],
+            svg, hashlib.sha256(svg.encode("utf-8")).hexdigest(), render_path,
+            hashlib.sha256(render_bytes).hexdigest() if render_bytes else "",
+        )
+        placeholders = ", ".join("?" for _ in values)
+        try:
+            con.execute(
+                f"INSERT INTO svg_annotations({', '.join(SVG_ANNOTATION_COLUMNS)}) "
+                f"VALUES({placeholders})", values,
+            )
+            con.commit()
+        except sqlite3.IntegrityError:
+            # 并发点击时另一请求已建立快照，保留先写入的证据。
+            con.rollback()
+            return _save_annotation_note(con, generation_id, note)
+        except Exception:
+            con.rollback()
+            _remove_sample_files(render_path)
+            raise
+        saved = con.execute(
+            "SELECT * FROM svg_annotations WHERE generation_id=?", (generation_id,),
+        ).fetchone()
+        return _annotation_summary(saved)
+    finally:
+        con.close()
+
+
+def _save_annotation_note(con, generation_id, note):
+    """只更新备注与更新时间，评分证据保持创建时的快照。"""
+    updated = datetime.datetime.now().isoformat(timespec="seconds")
+    con.execute(
+        "UPDATE svg_annotations SET note=?, updated_at=? WHERE generation_id=?",
+        (_normalize_annotation_note(note), updated, generation_id),
+    )
+    con.commit()
+    row = con.execute(
+        "SELECT * FROM svg_annotations WHERE generation_id=?", (generation_id,),
+    ).fetchone()
+    if not row:
+        raise HTTPException(404, "该记录尚未标注")
+    return _annotation_summary(row)
+
+
+def update_svg_annotation(generation_id, note):
+    con = get_con()
+    try:
+        con.row_factory = sqlite3.Row
+        return _save_annotation_note(con, generation_id, note)
+    finally:
+        con.close()
+
+
+def delete_svg_annotation(generation_id):
+    con = get_con()
+    try:
+        con.row_factory = sqlite3.Row
+        row = con.execute(
+            "SELECT render_path FROM svg_annotations WHERE generation_id=?", (generation_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "该记录尚未标注")
+        con.execute("DELETE FROM svg_annotations WHERE generation_id=?", (generation_id,))
+        con.commit()
+        _remove_sample_files(row["render_path"])
+        return {"ok": True}
+    finally:
+        con.close()
+
+
+def list_svg_annotations(relay="", model="", start="", end="", limit=200):
+    """按渠道、模型与标注时间筛选样本库。"""
+    limit = max(1, min(int(limit), 500))
+    where, params = _annotation_filter(relay, model, start, end)
+    con = sqlite3.connect(monitor.DB_PATH, timeout=10)
+    con.row_factory = sqlite3.Row
+    try:
+        if not _table_exists(con, "svg_annotations"):
+            return {"items": [], "total": 0, "filters": {"relays": [], "models": []}}
+        rows = con.execute(
+            f"SELECT * FROM svg_annotations{where} ORDER BY id DESC LIMIT ?",
+            (*params, limit),
+        ).fetchall()
+        options = con.execute(
+            "SELECT relay, relay_label, draw_model, review_model FROM svg_annotations"
+        ).fetchall()
+    finally:
+        con.close()
+    relays = {}
+    models = set()
+    for option in options:
+        if option["relay"]:
+            relays.setdefault(option["relay"], option["relay_label"] or option["relay"])
+        for name in (option["draw_model"], option["review_model"]):
+            if name:
+                models.add(name)
+    return {
+        "items": [_annotation_summary(row) for row in rows],
+        "total": len(rows),
+        "filters": {
+            "relays": [{"value": name, "label": label} for name, label in relays.items()],
+            "models": sorted(models),
+        },
+    }
+
+
+def export_svg_annotations_jsonl(relay="", model="", start="", end=""):
+    """导出样本 JSONL：每行自包含 SVG、评分明细与渲染图 base64。"""
+    where, params = _annotation_filter(relay, model, start, end)
+    con = sqlite3.connect(monitor.DB_PATH, timeout=10)
+    con.row_factory = sqlite3.Row
+    try:
+        if not _table_exists(con, "svg_annotations"):
+            rows = []
+        else:
+            rows = con.execute(
+                f"SELECT * FROM svg_annotations{where} ORDER BY id", params,
+            ).fetchall()
+    finally:
+        con.close()
+    lines = []
+    for row in rows:
+        detail = _load_json(row["score_detail"])
+        render_bytes = None
+        if row["render_path"]:
+            try:
+                path = monitor.DATA_DIR / row["render_path"]
+                if path.is_file():
+                    render_bytes = path.read_bytes()
+            except OSError:
+                render_bytes = None
+        record = {
+            "annotation_id": row["id"],
+            "generation_id": row["generation_id"],
+            "annotated_at": row["created_at"],
+            "updated_at": row["updated_at"] or row["created_at"],
+            "annotator": row["annotator"],
+            "note": row["note"] or "",
+            "relay": row["relay"] or "",
+            "relay_label": row["relay_label"] or "",
+            "draw_model": row["draw_model"] or "",
+            "draw_reasoning_effort": row["draw_reasoning_effort"] or "",
+            "draw_prompt": row["draw_prompt"] or "",
+            "generation_params": _load_json(row["generation_params"]),
+            "protocol": row["protocol"] or "",
+            "requested_at": row["requested_at"] or "",
+            "generated_at": row["generated_at"] or "",
+            "trigger": row["trigger"] or "",
+            "attempts": row["attempts"],
+            "score": row["score"],
+            "review_model": row["review_model"] or "",
+            "review_relay": row["review_relay"] or "",
+            "review_relay_label": row["review_relay_label"] or "",
+            "review_reasoning_effort": row["review_reasoning_effort"] or "",
+            "rubric_version": row["rubric_version"] or "",
+            "score_label": row["score_label"] or "",
+            "scored_at": row["scored_at"] or "",
+            "score_detail": detail,
+            "score_problems": detail.get("problems") or [],
+            "svg": row["svg_content"] or "",
+            "svg_sha256": row["svg_sha256"] or "",
+            "render_sha256": row["render_sha256"] or "",
+            "render_png_base64": (base64.b64encode(render_bytes).decode("ascii")
+                                  if render_bytes else None),
+        }
+        lines.append(json.dumps(record, ensure_ascii=False))
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
+def _annotations_for_generations(con, generation_ids):
+    """一次查出当前列表的标注摘要，避免每行单独查询。"""
+    if not generation_ids or not _table_exists(con, "svg_annotations"):
+        return {}
+    placeholders = ",".join("?" for _ in generation_ids)
+    rows = con.execute(
+        f"""SELECT generation_id, id, note, created_at, updated_at, annotator
+            FROM svg_annotations WHERE generation_id IN ({placeholders})""",
+        list(generation_ids),
+    ).fetchall()
+    return {
+        row[0]: {
+            "id": row[1], "note": row[2] or "", "created_at": row[3],
+            "updated_at": row[4] or row[3], "annotator": row[5],
+        }
+        for row in rows
+    }
+
+
 def _run_one_svg_generation(generation_id, relay):
     """执行一个渠道的 SVG 生成；上游临时断流时自动重试一次，单渠道失败不影响其他渠道。"""
     started = datetime.datetime.now().isoformat(timespec="seconds")
     con = get_con()
-    _svg_row_status(con, generation_id, "generating", started_at=started, error_detail=None)
     settings = load_settings(con)
     protocol = relay.get("protocol", "openai")
     reasoning_effort = resolve_reasoning_effort(relay, settings[reasoning_setting_key(protocol)])
     api_timeout_minutes = settings["api_timeout_minutes"]
+    draw_prompt = settings.get("svg_drawing_prompt") or svg_artwork.USER_PROMPT
+    generation_params = {
+        "protocol": protocol,
+        "max_tokens": settings["max_tokens"],
+        "max_input_tokens": settings["max_input_tokens"],
+        "api_timeout_minutes": api_timeout_minutes,
+        "reasoning_effort": reasoning_effort,
+    }
+    _svg_row_status(
+        con, generation_id, "generating", started_at=started, error_detail=None,
+        reasoning_effort=reasoning_effort, draw_prompt=draw_prompt,
+        generation_params=json.dumps(generation_params, ensure_ascii=False),
+    )
     request_info = con.execute(
         "SELECT trigger, requested_at FROM svg_generations WHERE id=?", (generation_id,),
     ).fetchone()
@@ -476,7 +874,7 @@ def _run_one_svg_generation(generation_id, relay):
                 relay, reasoning_effort=reasoning_effort, api_timeout_minutes=api_timeout_minutes,
                 max_tokens=settings["max_tokens"], max_input_tokens=settings["max_input_tokens"],
                 failure_log_path=_svg_failure_log_path(generation_id),
-                prompt=settings.get("svg_drawing_prompt") or svg_artwork.USER_PROMPT,
+                prompt=draw_prompt,
                 failure_log_metadata={
                     "generation_id": generation_id, "relay": relay["name"],
                     "relay_label": relay["label"], "started_at": started,
@@ -521,9 +919,14 @@ def _run_one_svg_generation(generation_id, relay):
         con.close()
         score, score_detail = _review_svg(generation_id, svg, settings)
         if score is not None or score_detail:
+            scored_at = None
+            if score is not None:
+                scored_at = (_load_json(score_detail).get("reviewed_at")
+                             or datetime.datetime.now().isoformat(timespec="seconds"))
             con = get_con()
             _svg_row_status(
                 con, generation_id, "completed", score=score, score_detail=score_detail,
+                scored_at=scored_at,
             )
             con.close()
         suffix = f"（第 {attempt} 次尝试）" if attempt > 1 else ""
@@ -651,28 +1054,59 @@ def start_svg_generation(trigger="manual", relay_names=None, model_overrides=Non
 def list_svg_generations(limit=50):
     """返回 SVG 生成记录、实时状态和下一轮自动生成时间。"""
     limit = max(1, min(int(limit), 100))
-    # 高频轮询只查询两张小表，避免每两秒重复加载完整题库。
+    # 高频轮询只查询小表，避免每两秒重复加载完整题库。
     con = sqlite3.connect(monitor.DB_PATH, timeout=10)
+    con.row_factory = sqlite3.Row
+    columns = {row[1] for row in con.execute("PRAGMA table_info(svg_generations)")}
+
+    def column(name):
+        """兼容尚未迁移的旧库，缺失列以 NULL 返回。"""
+        return name if name in columns else f"NULL AS {name}"
+
     rows = con.execute(
-        """SELECT id, relay, relay_label, model_id, status, trigger, error_detail,
-                  requested_at, started_at, completed_at, attempts, score, score_detail
-           FROM svg_generations ORDER BY id DESC LIMIT ?""", (limit,)
+        f"""SELECT id, relay, relay_label, model_id, status, trigger, error_detail,
+                   requested_at, started_at, completed_at, attempts, score, score_detail,
+                   {column('reasoning_effort')}, {column('draw_prompt')},
+                   {column('generation_params')}, {column('scored_at')}
+            FROM svg_generations ORDER BY id DESC LIMIT ?""", (limit,)
     ).fetchall()
-    settings = dict(con.execute(
+    annotations = _annotations_for_generations(con, [row["id"] for row in rows])
+    settings = {row[0]: row[1] for row in con.execute(
         "SELECT key, value FROM settings WHERE key IN "
-        "('svg_monitor_enabled','svg_interval_minutes','svg_next_run_at','svg_time_windows')"
-    ).fetchall())
+        "('svg_monitor_enabled','svg_interval_minutes','svg_next_run_at','svg_time_windows',"
+        "'svg_review_enabled','svg_review_relay')"
+    ).fetchall()}
     con.close()
-    items = [{
-        "id": row[0], "relay": row[1], "relay_label": row[2] or row[1],
-        "model_id": row[3] or "未记录", "status": row[4], "trigger": row[5],
-        "error_detail": row[6], "requested_at": row[7], "started_at": row[8],
-        "completed_at": row[9], "attempts": row[10] or 1,
-        "score": row[11],
-        "score_comment": _score_comment(row[12]),
-        **_score_metadata(row[12]),
-        "failure_log_available": row[4] == "failed" and _svg_failure_log_path(row[0]).is_file(),
-    } for row in rows]
+    review_pending_enabled = (settings.get("svg_review_enabled", "1") == "1"
+                              and bool((settings.get("svg_review_relay") or "").strip()))
+    items = []
+    for row in rows:
+        detail = _load_json(row["score_detail"])
+        prompt = row["draw_prompt"] or ""
+        items.append({
+            "id": row["id"], "relay": row["relay"], "relay_label": row["relay_label"] or row["relay"],
+            "model_id": row["model_id"] or "未记录", "status": row["status"], "trigger": row["trigger"],
+            "error_detail": row["error_detail"], "requested_at": row["requested_at"],
+            "started_at": row["started_at"], "completed_at": row["completed_at"],
+            "attempts": row["attempts"] or 1,
+            "score": row["score"],
+            "score_comment": _score_comment(row["score_detail"]),
+            "score_model": detail.get("model") or "",
+            "score_relay_label": detail.get("relay_label") or detail.get("relay") or "",
+            "review_reasoning_effort": detail.get("review_reasoning_effort") or "",
+            "score_reviewed_at": row["scored_at"] or detail.get("reviewed_at") or "",
+            "score_problems": detail.get("problems") if isinstance(detail.get("problems"), list) else [],
+            "draw_reasoning_effort": row["reasoning_effort"] or "",
+            "draw_prompt_preview": prompt[:160] + ("…" if len(prompt) > 160 else ""),
+            "draw_prompt_length": len(prompt),
+            "generation_params": _load_json(row["generation_params"]),
+            "annotation": annotations.get(row["id"]),
+            "review_pending": (row["status"] == "completed" and row["score_detail"] is None
+                              and review_pending_enabled),
+            **_score_metadata(row["score_detail"]),
+            "failure_log_available": row["status"] == "failed" and _svg_failure_log_path(row["id"]).is_file(),
+            "render_available": _svg_render_path(row["id"]).is_file(),
+        })
     with SVG_STATE_LOCK:
         state = dict(SVG_STATE)
     windows = load_svg_time_windows(settings.get("svg_time_windows"))
@@ -1336,6 +1770,11 @@ class SVGGenerateIn(BaseModel):
     models: dict[str, str] | None = None
 
 
+class SVGAnnotationIn(BaseModel):
+    """人工标注只接收一句备注；证据由服务端从生成记录整体快照。"""
+    note: str = Field(default="", max_length=SVG_ANNOTATION_NOTE_LIMIT)
+
+
 @app.get("/api/svg-generations")
 def svg_generations(limit: int = 50):
     """返回 SVG 动画生成表格数据和当前轮询状态。"""
@@ -1393,6 +1832,101 @@ def svg_generation_failure_log(generation_id: int):
         path, media_type="text/plain; charset=utf-8",
         filename=f"svg-generation-{generation_id}-failure.log",
         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@app.get("/api/svg-generations/{generation_id}/render")
+def svg_generation_render(generation_id: int):
+    """返回评分时实际送审的渲染图；历史记录或渲染失败时明确提示。"""
+    path = _svg_render_path(generation_id)
+    if not path.is_file():
+        raise HTTPException(404, "该记录没有留存评分渲染图，历史记录无法补回")
+    return FileResponse(
+        path, media_type="image/png",
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@app.post("/api/svg-generations/{generation_id}/annotation")
+def annotate_svg_generation(generation_id: int, body: SVGAnnotationIn | None = None):
+    """一键把当前记录标为「这次不对」，同时留存完整评分证据。"""
+    return create_svg_annotation(generation_id, body.note if body else "")
+
+
+@app.patch("/api/svg-generations/{generation_id}/annotation")
+def edit_svg_annotation(generation_id: int, body: SVGAnnotationIn):
+    """只补充或修改备注，不改动首次标注时留存的可复现证据。"""
+    return update_svg_annotation(generation_id, body.note)
+
+
+@app.delete("/api/svg-generations/{generation_id}/annotation")
+def remove_svg_annotation(generation_id: int):
+    """取消标注并清理该样本独占的渲染图副本。"""
+    return delete_svg_annotation(generation_id)
+
+
+@app.get("/api/svg-annotations")
+def svg_annotations(relay: str = "", model: str = "", start: str = "", end: str = "", limit: int = 200):
+    """样本库列表：按渠道、模型与标注时间筛选。"""
+    return list_svg_annotations(relay, model, start, end, limit)
+
+
+@app.get("/api/svg-annotations/export")
+def svg_annotations_export(relay: str = "", model: str = "", start: str = "", end: str = ""):
+    """导出当前筛选条件内的 JSONL 样本；每行内嵌 SVG 与实际评分渲染图。"""
+    content = export_svg_annotations_jsonl(relay, model, start, end)
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    return Response(
+        content=content,
+        media_type="application/x-ndjson",
+        headers={
+            "Content-Disposition": f'attachment; filename="svg-samples-{stamp}.jsonl"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.get("/api/svg-annotations/{annotation_id}/render")
+def svg_annotation_render(annotation_id: int):
+    """读取样本创建时复制的渲染图，不受后续重新评分影响。"""
+    con = sqlite3.connect(monitor.DB_PATH, timeout=10)
+    try:
+        row = con.execute(
+            "SELECT render_path FROM svg_annotations WHERE id=?", (annotation_id,),
+        ).fetchone()
+    finally:
+        con.close()
+    if not row or not row[0]:
+        raise HTTPException(404, "该样本没有留存渲染图")
+    path = (monitor.DATA_DIR / row[0]).resolve()
+    root = _svg_sample_root().resolve()
+    if root not in path.parents or not path.is_file():
+        raise HTTPException(404, "该样本的渲染图文件不存在")
+    return FileResponse(
+        path, media_type="image/png",
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@app.get("/api/svg-annotations/{annotation_id}/svg")
+def svg_annotation_source(annotation_id: int):
+    """读取样本创建时快照的原始 SVG。"""
+    con = sqlite3.connect(monitor.DB_PATH, timeout=10)
+    try:
+        row = con.execute(
+            "SELECT svg_content FROM svg_annotations WHERE id=?", (annotation_id,),
+        ).fetchone()
+    finally:
+        con.close()
+    if not row or not row[0]:
+        raise HTTPException(404, "该样本没有留存原始 SVG")
+    return Response(
+        content=row[0],
+        media_type="image/svg+xml",
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:;",
+        },
     )
 
 
