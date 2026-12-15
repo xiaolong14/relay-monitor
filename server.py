@@ -52,7 +52,13 @@ RUN_STATE = {"running": False, "started_at": None, "log": [], "paused": False}
 # 评测控制字典（与 monitor 共享：stop/paused/proc）
 CONTROL = monitor.new_control()
 RUN_LOCK = threading.Lock()
-SVG_WORKER_COUNT = 3
+# SVG 生成调度：全局最多 6 个执行位；同一渠道的并行上限可在设置页调整。
+SVG_WORKER_COUNT = 6
+SVG_MAX_ACTIVE = 6
+SVG_RELAY_MAX_ACTIVE_DEFAULT = 2
+SVG_DEDUPE_SECONDS = 10
+# 模型缓存超过该时长视为陈旧，重启时后台预热会主动刷新；新鲜缓存直接复用。
+MODEL_CACHE_TTL_SECONDS = 30 * 60
 # 动画监控默认时段：08:00-12:00、14:00-21:00，只有落在时段内才会自动调用 API。
 SVG_TIME_WINDOW_DEFAULT = (
     {"start": "08:00", "end": "12:00"},
@@ -96,6 +102,7 @@ def load_settings(con):
         "svg_interval_minutes": "30",
         "svg_next_run_at": "",
         "svg_time_windows": SVG_TIME_WINDOW_DEFAULT_JSON,
+        "svg_relay_max_active": str(SVG_RELAY_MAX_ACTIVE_DEFAULT),
         # 绘制提示词与评分提示词都可从设置页调整，便于对比不同模型的真实差异。
         "svg_drawing_prompt": svg_artwork.USER_PROMPT,
         "svg_review_enabled": "1",
@@ -146,6 +153,7 @@ def load_settings(con):
         "svg_interval_minutes": max(1, min(1440, int(merged["svg_interval_minutes"]))),
         "svg_next_run_at": merged["svg_next_run_at"],
         "svg_time_windows": load_svg_time_windows(merged["svg_time_windows"]),
+        "svg_relay_max_active": max(1, min(10, int(merged["svg_relay_max_active"]))),
         "svg_drawing_prompt": merged["svg_drawing_prompt"].strip() or svg_artwork.USER_PROMPT,
         "svg_review_enabled": merged["svg_review_enabled"] == "1",
         "svg_review_relay": merged["svg_review_relay"],
@@ -830,8 +838,18 @@ def _annotations_for_generations(con, generation_ids):
 
 def _run_one_svg_generation(generation_id, relay):
     """执行一个渠道的 SVG 生成；上游临时断流时自动重试一次，单渠道失败不影响其他渠道。"""
-    started = datetime.datetime.now().isoformat(timespec="seconds")
     con = get_con()
+    # 调度器已经写入开始时间；直接调用（如测试或恢复）时再补一个当前时间。
+    try:
+        row = con.execute(
+            "SELECT started_at FROM svg_generations WHERE id=?", (generation_id,)
+        ).fetchone()
+    except sqlite3.OperationalError:
+        # 极旧/裁剪过的测试库可能没有 started_at 列，交给后续状态更新兜底。
+        row = None
+    started = (row[0] if row and row[0] else
+               datetime.datetime.now().isoformat(timespec="seconds"))
+    _svg_row_status(con, generation_id, "generating", started_at=started, error_detail=None)
     settings = load_settings(con)
     protocol = relay.get("protocol", "openai")
     reasoning_effort = resolve_reasoning_effort(relay, settings[reasoning_setting_key(protocol)])
@@ -853,7 +871,6 @@ def _run_one_svg_generation(generation_id, relay):
         "SELECT trigger, requested_at FROM svg_generations WHERE id=?", (generation_id,),
     ).fetchone()
     con.close()
-    _svg_state_update(current_id=generation_id)
     print(f"[svg] 渠道 {relay['label']} {protocol} 请求推理等级：{reasoning_effort}")
     print(f"[svg] 渠道 {relay['label']} API 请求超时：{api_timeout_minutes} 分钟")
     print(f"[svg] Token 预算：输出 {settings['max_tokens']}，输入 {settings['max_input_tokens']}（完整发送输入）")
@@ -935,61 +952,170 @@ def _run_one_svg_generation(generation_id, relay):
         return True
 
 
-def _svg_generation_worker(items):
-    """所有请求共用有界线程池，生成期间也可追加手动请求并显示排队状态。"""
-    def finish(future, item):
-        try:
-            succeeded = future.result()
-        except Exception as exc:
-            succeeded = False
-            message = _record_svg_worker_failure(item[0], item[1], exc)
-            try:
-                con = get_con()
-                try:
-                    _svg_row_status(
-                        con, item[0], "failed",
-                        completed_at=datetime.datetime.now().isoformat(timespec="seconds"),
-                        error_detail=message,
-                    )
-                finally:
-                    con.close()
-            except Exception as db_exc:
-                print(f"[svg] 无法保存失败状态：{type(db_exc).__name__}")
-            print(f"[svg] 记录 #{item[0]} 生成线程异常：{type(exc).__name__}")
-        with SVG_STATE_LOCK:
-            SVG_STATE["completed" if succeeded else "failed"] += 1
-            SVG_STATE["running"] = SVG_STATE["completed"] + SVG_STATE["failed"] < SVG_STATE["total"]
-            if not SVG_STATE["running"]:
-                SVG_STATE["current_id"] = None
-
-    for item in items:
-        try:
-            future = SVG_POOL.submit(_run_one_svg_generation, item[0], item[1])
-        except Exception as exc:
-            future = concurrent.futures.Future()
-            future.set_exception(exc)
-        future.add_done_callback(lambda done, current=item: finish(done, current))
-
-
-def _insert_svg_generation(con, relay, trigger, requested):
-    """插入渠道任务；活动任务部分唯一索引负责跨线程和跨进程去重。"""
+def _iso_seconds(value):
+    """把本地 ISO 时间转成秒级时间戳；格式异常时返回 None，避免误去重。"""
     try:
-        cursor = con.execute(
-            """INSERT INTO svg_generations(
-                   relay, relay_label, model_id, status, trigger, requested_at)
-               VALUES(?,?,?,?,?,?)""",
-            (relay["name"], relay["label"], relay["model"], "queued", trigger, requested),
+        return datetime.datetime.fromisoformat(str(value)).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def _svg_relay_active_limit(con):
+    """读取同一渠道的并行上限；缺省或异常时回退到默认值 2。"""
+    row = con.execute(
+        "SELECT value FROM settings WHERE key='svg_relay_max_active'"
+    ).fetchone()
+    try:
+        return max(1, min(10, int(row[0]))) if row else SVG_RELAY_MAX_ACTIVE_DEFAULT
+    except (TypeError, ValueError):
+        return SVG_RELAY_MAX_ACTIVE_DEFAULT
+
+
+def _plan_svg_dispatch(queued_rows, active_by_relay, active_total,
+                       relay_limit, global_limit):
+    """按 FIFO 计算本轮可以启动的任务；同渠道和全局上限都不会被突破。
+
+    queued_rows: [(generation_id, relay_name), ...]，已按 id 升序。
+    返回 [(generation_id, relay_name), ...]；其余任务保持 queued 等待下一轮。
+    """
+    planned = []
+    running_by_relay = dict(active_by_relay)
+    running_total = active_total
+    for generation_id, relay_name in queued_rows:
+        if running_total >= global_limit:
+            break
+        if running_by_relay.get(relay_name, 0) >= relay_limit:
+            continue
+        planned.append((generation_id, relay_name))
+        running_by_relay[relay_name] = running_by_relay.get(relay_name, 0) + 1
+        running_total += 1
+    return planned
+
+
+def _dispatch_svg_queue():
+    """从数据库排队记录中挑选任务放入线程池，失败任务不会占住执行位。"""
+    submitted = []
+    with SVG_LOCK:
+        con = get_con()
+        try:
+            relay_limit = _svg_relay_active_limit(con)
+            active_rows = con.execute(
+                """SELECT relay, COUNT(*) FROM svg_generations
+                   WHERE status='generating' GROUP BY relay"""
+            ).fetchall()
+            active_by_relay = {row[0]: row[1] for row in active_rows}
+            active_total = sum(active_by_relay.values())
+            if active_total >= SVG_MAX_ACTIVE:
+                return
+            queued_rows = con.execute(
+                """SELECT id, relay FROM svg_generations
+                   WHERE status='queued' ORDER BY id"""
+            ).fetchall()
+            plan = _plan_svg_dispatch(
+                queued_rows, active_by_relay, active_total,
+                relay_limit, SVG_MAX_ACTIVE,
+            )
+            if not plan:
+                return
+            relays = {r["name"]: r for r in monitor.load_relays(con)}
+            now = datetime.datetime.now().isoformat(timespec="seconds")
+            for generation_id, relay_name in plan:
+                relay = relays.get(relay_name)
+                if not relay:
+                    con.execute(
+                        """UPDATE svg_generations
+                           SET status='failed', completed_at=?,
+                               error_detail='渠道已删除，无法执行排队任务'
+                           WHERE id=?""",
+                        (now, generation_id),
+                    )
+                    continue
+                snapshot = con.execute(
+                    "SELECT relay_label, model_id FROM svg_generations WHERE id=?",
+                    (generation_id,),
+                ).fetchone()
+                relay = {
+                    **relay,
+                    "label": (snapshot[0] if snapshot and snapshot[0] else relay.get("label")),
+                    "model": (snapshot[1] if snapshot and snapshot[1] else relay.get("model")),
+                }
+                con.execute(
+                    """UPDATE svg_generations
+                       SET status='generating', started_at=COALESCE(started_at, ?),
+                           error_detail=NULL
+                       WHERE id=?""",
+                    (now, generation_id),
+                )
+                submitted.append((generation_id, relay))
+            con.commit()
+        finally:
+            con.close()
+    for generation_id, relay in submitted:
+        try:
+            future = SVG_POOL.submit(_run_one_svg_generation, generation_id, relay)
+        except Exception as exc:
+            message = _record_svg_worker_failure(generation_id, relay, exc)
+            con = get_con()
+            _svg_row_status(
+                con, generation_id, "failed",
+                completed_at=datetime.datetime.now().isoformat(timespec="seconds"),
+                error_detail=message,
+            )
+            con.close()
+            print(f"[svg] 记录 #{generation_id} 无法进入执行队列：{type(exc).__name__}")
+            continue
+        future.add_done_callback(
+            lambda done, item=(generation_id, relay): _finish_svg_generation(done, item)
         )
-    except sqlite3.IntegrityError:
-        # 只将同渠道活动任务冲突视为已存在；其他完整性错误仍交由调用方处理。
-        active = con.execute(
-            """SELECT id FROM svg_generations
-               WHERE relay=? AND status IN ('queued','generating') LIMIT 1""",
-            (relay["name"],),
-        ).fetchone()
-        if active:
+
+
+def _finish_svg_generation(future, item):
+    """任务结束后更新统计并立刻尝试补位，避免失败或超时把队列卡死。"""
+    try:
+        succeeded = future.result()
+    except Exception as exc:
+        succeeded = False
+        message = _record_svg_worker_failure(item[0], item[1], exc)
+        try:
+            con = get_con()
+            try:
+                _svg_row_status(
+                    con, item[0], "failed",
+                    completed_at=datetime.datetime.now().isoformat(timespec="seconds"),
+                    error_detail=message,
+                )
+            finally:
+                con.close()
+        except Exception as db_exc:
+            print(f"[svg] 无法保存失败状态：{type(db_exc).__name__}")
+        print(f"[svg] 记录 #{item[0]} 生成线程异常：{type(exc).__name__}")
+    with SVG_STATE_LOCK:
+        SVG_STATE["completed" if succeeded else "failed"] += 1
+    # 无论成功、失败还是超时，都重新调度一次，把空出来的执行位交给排队任务。
+    _dispatch_svg_queue()
+
+
+def _insert_svg_generation(con, relay, trigger, requested, dedupe_seconds=SVG_DEDUPE_SECONDS):
+    """插入渠道任务；10 秒内对同一渠道的重复提交只保留第一条。
+
+    同一渠道的并行数量由调度器在启动任务时控制，排队任务不会在这里被拒绝。
+    """
+    latest = con.execute(
+        "SELECT requested_at FROM svg_generations WHERE relay=? ORDER BY id DESC LIMIT 1",
+        (relay["name"],),
+    ).fetchone()
+    if latest:
+        latest_seconds = _iso_seconds(latest[0])
+        requested_seconds = _iso_seconds(requested)
+        if (latest_seconds is not None and requested_seconds is not None
+                and requested_seconds - latest_seconds < dedupe_seconds):
             return None
-        raise
+    cursor = con.execute(
+        """INSERT INTO svg_generations(
+               relay, relay_label, model_id, status, trigger, requested_at)
+           VALUES(?,?,?,?,?,?)""",
+        (relay["name"], relay["label"], relay["model"], "queued", trigger, requested),
+    )
     return cursor.lastrowid
 
 
@@ -1021,12 +1147,13 @@ def start_svg_generation(trigger="manual", relay_names=None, model_overrides=Non
             return {"ok": False, "code": "no_relays", "msg": "没有可用的启用渠道，请先在中转站管理中配置"}
 
         requested = datetime.datetime.now().isoformat(timespec="seconds")
+        relay_limit = _svg_relay_active_limit(con)
         items = []
-        skipped = 0
+        deduped = 0
         for relay in selected:
             generation_id = _insert_svg_generation(con, relay, trigger, requested)
             if generation_id is None:
-                skipped += 1
+                deduped += 1
             else:
                 items.append((generation_id, relay))
         con.commit()
@@ -1035,7 +1162,7 @@ def start_svg_generation(trigger="manual", relay_names=None, model_overrides=Non
             return {
                 "ok": True,
                 "code": "already_running",
-                "msg": f"所选渠道已有 {skipped} 个生成任务进行中，未重复提交",
+                "msg": f"所选渠道 {deduped} 个任务在 10 秒内重复提交，已忽略",
             }
         with SVG_STATE_LOCK:
             if not SVG_STATE["running"]:
@@ -1043,12 +1170,14 @@ def start_svg_generation(trigger="manual", relay_names=None, model_overrides=Non
                                  total=0, completed=0, failed=0)
             SVG_STATE["running"] = True
             SVG_STATE["total"] += len(items)
-        _svg_generation_worker(items)
-        print(f"[svg] 开始{('自动' if trigger == 'scheduled' else '手动')}生成，渠道数：{len(items)}")
-        message = f"已开始生成 {len(items)} 个渠道的鹈鹕骑车动画"
-        if skipped:
-            message += f"；另有 {skipped} 个渠道已有任务，未重复提交"
-        return {"ok": True, "code": "started", "msg": message}
+    # 排队与并发上限由调度器控制：新增任务先落库，超出的保持 queued 等下一轮。
+    _dispatch_svg_queue()
+    print(f"[svg] 已提交{('自动' if trigger == 'scheduled' else '手动')}生成，渠道数：{len(items)}")
+    message = f"已提交 {len(items)} 个渠道的生成任务（每渠道最多并行 "
+    message += f"{relay_limit} 个、全局最多 {SVG_MAX_ACTIVE} 个，超出自动排队）"
+    if deduped:
+        message += f"；另有 {deduped} 个渠道在 10 秒内重复提交，已忽略"
+    return {"ok": True, "code": "started", "msg": message}
 
 
 def list_svg_generations(limit=50):
@@ -1074,9 +1203,16 @@ def list_svg_generations(limit=50):
     settings = {row[0]: row[1] for row in con.execute(
         "SELECT key, value FROM settings WHERE key IN "
         "('svg_monitor_enabled','svg_interval_minutes','svg_next_run_at','svg_time_windows',"
-        "'svg_review_enabled','svg_review_relay')"
+        "'svg_review_enabled','svg_review_relay','svg_relay_max_active')"
     ).fetchall()}
+    active_rows = con.execute(
+        """SELECT id, relay, relay_label, model_id, status, requested_at, started_at
+           FROM svg_generations WHERE status IN ('queued','generating') ORDER BY id"""
+    ).fetchall()
     con.close()
+    queued_ids = [row[0] for row in active_rows if row[4] == "queued"]
+    queue_positions = {generation_id: index + 1
+                       for index, generation_id in enumerate(queued_ids)}
     review_pending_enabled = (settings.get("svg_review_enabled", "1") == "1"
                               and bool((settings.get("svg_review_relay") or "").strip()))
     items = []
@@ -1104,12 +1240,36 @@ def list_svg_generations(limit=50):
             "review_pending": (row["status"] == "completed" and row["score_detail"] is None
                               and review_pending_enabled),
             **_score_metadata(row["score_detail"]),
+            "queue_position": queue_positions.get(row["id"]),
+            "queue_total": len(queued_ids),
             "failure_log_available": row["status"] == "failed" and _svg_failure_log_path(row["id"]).is_file(),
             "render_available": _svg_render_path(row["id"]).is_file(),
         })
+    try:
+        relay_limit = max(1, min(10, int(settings.get("svg_relay_max_active",
+                                                      SVG_RELAY_MAX_ACTIVE_DEFAULT))))
+    except (TypeError, ValueError):
+        relay_limit = SVG_RELAY_MAX_ACTIVE_DEFAULT
+    active_items = [{
+        "id": row[0], "relay": row[1], "relay_label": row[2] or row[1],
+        "model_id": row[3] or "未记录", "status": row[4],
+        "requested_at": row[5], "started_at": row[6],
+        "queue_position": queue_positions.get(row[0]),
+    } for row in active_rows]
     with SVG_STATE_LOCK:
         state = dict(SVG_STATE)
     windows = load_svg_time_windows(settings.get("svg_time_windows"))
+    state.update({
+        "running": bool(active_items),
+        "current_id": next((item["id"] for item in active_items
+                            if item["status"] == "generating"), None),
+        "active": active_items,
+        "active_count": len(active_items),
+        "generating": sum(1 for item in active_items if item["status"] == "generating"),
+        "queued": len(queued_ids),
+        "relay_max_active": relay_limit,
+        "global_max_active": SVG_MAX_ACTIVE,
+    })
     state["next_run_at"] = settings.get("svg_next_run_at", "")
     state["enabled"] = settings.get("svg_monitor_enabled", "1") == "1"
     state["interval_minutes"] = max(1, min(1440, int(settings.get("svg_interval_minutes", "30"))))
@@ -1143,27 +1303,17 @@ def recover_svg_generations():
             )
             print(f"[svg] 数据补全：已为 {len(repaired)} 条历史记录标记自动重试")
     con.commit()
-    relays = {r["name"]: r for r in monitor.load_relays(con)}
-    queued = con.execute(
-        "SELECT id, relay, relay_label, model_id FROM svg_generations WHERE status='queued' ORDER BY id"
-    ).fetchall()
-    items = []
-    for generation_id, relay_name, relay_label, model_id in queued:
-        relay = relays.get(relay_name)
-        if relay:
-            items.append((generation_id, {**relay, "label": relay_label, "model": model_id}))
-        else:
-            _svg_row_status(
-                con, generation_id, "failed", completed_at=now,
-                error_detail="渠道已删除，无法恢复排队任务",
-            )
+    queued_count = con.execute(
+        "SELECT COUNT(*) FROM svg_generations WHERE status='queued'"
+    ).fetchone()[0]
     con.close()
-    if items:
+    if queued_count:
         _svg_state_update(
             running=True, started_at=now, trigger="恢复排队任务", current_id=None,
-            total=len(items), completed=0, failed=0,
+            total=queued_count, completed=0, failed=0,
         )
-        threading.Thread(target=_svg_generation_worker, args=(items,), daemon=True).start()
+    # 恢复的排队任务交给统一调度器，按同渠道/全局上限逐步启动。
+    _dispatch_svg_queue()
 
 
 def mask_key(key):
@@ -1364,6 +1514,72 @@ def fetch_relay_models(relay: dict) -> list[str]:
     return models
 
 
+def _model_cache_entry(row):
+    """把模型缓存行转换为前端可直接使用的结构。"""
+    if not row:
+        return None
+    try:
+        models = json.loads(row[1]) if row[1] else []
+    except (TypeError, ValueError):
+        models = []
+    models = [item for item in models if isinstance(item, str) and item.strip()]
+    fetched_at = row[2] or ""
+    return {
+        "models": models,
+        "fetched_at": fetched_at,
+        "stale": _model_cache_stale(fetched_at),
+    }
+
+
+def _model_cache_stale(fetched_at):
+    """判断缓存是否超过后台刷新阈值；时间无法解析时按陈旧处理。"""
+    seconds = _iso_seconds(fetched_at)
+    if seconds is None:
+        return True
+    return (time.time() - seconds) > MODEL_CACHE_TTL_SECONDS
+
+
+def load_relay_model_cache(con, relay_name=None):
+    """读取模型缓存；单渠道返回一条，全部返回 name -> entry 字典。"""
+    try:
+        if relay_name is not None:
+            row = con.execute(
+                "SELECT relay, models, fetched_at FROM relay_models_cache WHERE relay=?",
+                (relay_name,),
+            ).fetchone()
+            return _model_cache_entry(row)
+        entries = {}
+        for row in con.execute(
+            "SELECT relay, models, fetched_at FROM relay_models_cache"
+        ).fetchall():
+            entries[row[0]] = _model_cache_entry(row)
+        return entries
+    except sqlite3.OperationalError:
+        # 测试或极旧数据库可能还没有缓存表；按“无缓存”处理，不影响渠道列表读取。
+        return None if relay_name is not None else {}
+
+
+def save_relay_model_cache(con, relay_name, models, fetched_at=None):
+    """写入模型清单缓存；只覆盖缓存表，不改动渠道配置和历史数据。"""
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS relay_models_cache(
+               relay TEXT PRIMARY KEY,
+               models TEXT NOT NULL,
+               fetched_at TEXT NOT NULL)"""
+    )
+    fetched_at = fetched_at or datetime.datetime.now().isoformat(timespec="seconds")
+    payload = json.dumps(list(dict.fromkeys(models or [])), ensure_ascii=False)
+    con.execute(
+        """INSERT INTO relay_models_cache(relay, models, fetched_at)
+           VALUES(?,?,?)
+           ON CONFLICT(relay) DO UPDATE SET
+               models=excluded.models, fetched_at=excluded.fetched_at""",
+        (relay_name, payload, fetched_at),
+    )
+    con.commit()
+    return fetched_at
+
+
 class SettingsIn(BaseModel):
     """系统设置更新请求体。"""
     schedule_enabled: bool = True
@@ -1383,6 +1599,7 @@ class SettingsIn(BaseModel):
     station_parallel: int = 10
     svg_monitor_enabled: bool | None = None
     svg_interval_minutes: int | None = None
+    svg_relay_max_active: int | None = Field(default=None, ge=1, le=10, strict=True)
     # 自动生成时段，如 [{"start": "08:00", "end": "12:00"}]；为空/缺省表示不修改。
     svg_time_windows: list[dict[str, str]] | list[str] | None = None
     # 绘制提示词与 AI 评分配置；缺省表示不修改。
@@ -1421,28 +1638,111 @@ def validate_relay_reasoning(body):
 
 @app.get("/api/relays")
 def list_relays():
-    """中转站列表（Key 脱敏返回）。"""
+    """中转站列表（Key 脱敏返回），并附带本地模型清单缓存供页面秒开。"""
     con = get_con()
     relays = monitor.load_relays(con)
     settings = load_settings(con)
+    model_cache = load_relay_model_cache(con)
     con.close()
-    return [{**r, "apiKey": mask_key(r["apiKey"]),
-             "enabled": bool(r.get("enabled", 1)),
-             "effective_reasoning_effort": resolve_reasoning_effort(
-                 r, settings[reasoning_setting_key(r.get("protocol", "openai"))]
-             )} for r in relays]
+    return [{
+        **r, "apiKey": mask_key(r["apiKey"]),
+        "enabled": bool(r.get("enabled", 1)),
+        "effective_reasoning_effort": resolve_reasoning_effort(
+            r, settings[reasoning_setting_key(r.get("protocol", "openai"))]
+        ),
+        "cached_models": (model_cache.get(r["name"]) or {}).get("models", []),
+        "cached_models_fetched_at": (model_cache.get(r["name"]) or {}).get("fetched_at", ""),
+        "cached_models_stale": (model_cache.get(r["name"]) or {}).get("stale", True),
+    } for r in relays]
 
 
 @app.get("/api/relays/{name}/models")
-def list_relay_models(name: str):
-    """按需从指定渠道拉取上游模型，前端只保存当前会话缓存。"""
+def list_relay_models(name: str, refresh: bool = False):
+    """读取模型清单：默认只返回本地缓存，refresh=true 时才访问上游。"""
     con = get_con()
     relay = next((r for r in monitor.load_relays(con) if r["name"] == name), None)
+    cache = load_relay_model_cache(con, name)
     con.close()
     if not relay:
         raise HTTPException(404, "中转站不存在")
-    models = fetch_relay_models(relay)
-    return {"ok": True, "relay": name, "models": models, "current_model": relay.get("model", "")}
+    if not refresh:
+        return {
+            "ok": True, "relay": name,
+            "models": (cache or {}).get("models", []),
+            "current_model": relay.get("model", ""),
+            "cached": True, "fallback": False,
+            "fetched_at": (cache or {}).get("fetched_at", ""),
+            "stale": (cache or {}).get("stale", True),
+            "warning": None,
+        }
+    try:
+        models = fetch_relay_models(relay)
+    except HTTPException as exc:
+        if cache and cache.get("models"):
+            # 上游失败时回退缓存，前端据此展示缓存时间与警告，不阻断渠道切换/编辑。
+            return {
+                "ok": True, "relay": name, "models": cache["models"],
+                "current_model": relay.get("model", ""),
+                "cached": True, "fallback": True,
+                "fetched_at": cache.get("fetched_at", ""), "stale": True,
+                "warning": str(exc.detail),
+            }
+        raise
+    except Exception as exc:
+        # 请求头编码、本地网络栈等非 HTTPException 异常同样回退缓存，避免界面卡住。
+        if cache and cache.get("models"):
+            return {
+                "ok": True, "relay": name, "models": cache["models"],
+                "current_model": relay.get("model", ""),
+                "cached": True, "fallback": True,
+                "fetched_at": cache.get("fetched_at", ""), "stale": True,
+                "warning": f"上游模型列表请求失败：{type(exc).__name__}",
+            }
+        raise HTTPException(502, f"上游模型列表请求失败：{type(exc).__name__}") from exc
+    con = get_con()
+    fetched_at = save_relay_model_cache(con, name, models)
+    con.close()
+    return {
+        "ok": True, "relay": name, "models": models,
+        "current_model": relay.get("model", ""),
+        "cached": False, "fallback": False,
+        "fetched_at": fetched_at, "stale": False, "warning": None,
+    }
+
+
+@app.post("/api/relays/{name}/models/refresh")
+def refresh_relay_models(name: str):
+    """手动刷新模型清单；失败时自动回退本地缓存。"""
+    return list_relay_models(name, refresh=True)
+
+
+def warm_relay_model_cache():
+    """服务启动后在后台刷新陈旧缓存；并发受限，不阻塞页面与渠道编辑。"""
+    con = get_con()
+    relays = [dict(r) for r in monitor.load_relays(con)]
+    cache = load_relay_model_cache(con)
+    con.close()
+    targets = [r for r in relays
+               if not (cache.get(r["name"]) and not cache[r["name"]]["stale"])]
+    if not targets:
+        print("[模型] 本地缓存均在有效期内，跳过启动预热")
+        return
+    print(f"[模型] 启动后后台刷新 {len(targets)} 个渠道的模型清单")
+
+    def refresh(relay):
+        label = relay.get("label", relay.get("name"))
+        try:
+            models = fetch_relay_models(relay)
+            con = get_con()
+            save_relay_model_cache(con, relay["name"], models)
+            con.close()
+            print(f"[模型] 渠道 {label} 后台刷新完成：{len(models)} 个")
+        except Exception as exc:
+            print(f"[模型] 渠道 {label} 后台刷新失败，保留缓存：{type(exc).__name__}")
+
+    # 上游模型接口容易触发限流，预热只开两个并发。
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(refresh, targets))
 
 
 @app.post("/api/relays")
@@ -1471,7 +1771,9 @@ def update_relay(name: str, body: RelayIn):
     """编辑中转站。apiKey 传空字符串表示保持原 Key 不变。"""
     validate_relay_reasoning(body)
     con = get_con()
-    old = con.execute("SELECT apiKey, protocol, reasoning_effort FROM relays WHERE name=?", (name,)).fetchone()
+    old = con.execute(
+        "SELECT apiKey, protocol, reasoning_effort, baseUrl FROM relays WHERE name=?", (name,)
+    ).fetchone()
     if not old:
         con.close()
         raise HTTPException(404, "中转站不存在")
@@ -1482,13 +1784,26 @@ def update_relay(name: str, body: RelayIn):
     effort = body.reasoning_effort
     if "reasoning_effort" not in fields and body.protocol == old[1]:
         effort = old[2]
+    new_name = body.name.strip()
     con.execute(
         "UPDATE relays SET name=?, label=?, protocol=?, baseUrl=?, apiKey=?, "
         "model=?, enabled=?, reasoning_effort=? WHERE name=?",
-        (body.name.strip(), body.label.strip(), body.protocol,
+        (new_name, body.label.strip(), body.protocol,
          body.baseUrl.strip(), api_key, body.model.strip(),
          1 if body.enabled else 0, effort, name),
     )
+    # 端点或协议变化后缓存不再可信；改名则迁移缓存键，避免误用旧渠道清单。
+    try:
+        if new_name != name:
+            con.execute(
+                "UPDATE OR REPLACE relay_models_cache SET relay=? WHERE relay=?",
+                (new_name, name),
+            )
+        if body.protocol != old[1] or body.baseUrl.strip() != (old[3] or "").strip():
+            con.execute("DELETE FROM relay_models_cache WHERE relay=?", (new_name,))
+    except sqlite3.OperationalError:
+        # 缓存表由 init_db 负责创建；测试或极旧数据库没有该表时不影响渠道保存。
+        pass
     con.commit()
     con.close()
     print(f"[渠道] 已更新 {body.name}，{body.protocol} 推理等级：{effort or '继承系统默认'}")
@@ -1503,6 +1818,10 @@ def delete_relay(name: str):
         con.close()
         raise HTTPException(404, "中转站不存在")
     con.execute("DELETE FROM relays WHERE name=?", (name,))
+    try:
+        con.execute("DELETE FROM relay_models_cache WHERE relay=?", (name,))
+    except sqlite3.OperationalError:
+        pass
     con.commit()
     con.close()
     return {"ok": True}
@@ -1718,6 +2037,9 @@ def update_settings(body: SettingsIn):
         save_setting(con, "svg_monitor_enabled", 1 if body.svg_monitor_enabled else 0)
     if body.svg_interval_minutes is not None:
         save_setting(con, "svg_interval_minutes", max(1, min(body.svg_interval_minutes, 1440)))
+    if body.svg_relay_max_active is not None:
+        save_setting(con, "svg_relay_max_active", max(1, min(body.svg_relay_max_active, 10)))
+        print(f"[设置] 同一渠道 SVG 并行上限已更新：{body.svg_relay_max_active} 个")
     if body.svg_time_windows is not None:
         try:
             windows = normalize_svg_time_windows(body.svg_time_windows)
@@ -2132,6 +2454,7 @@ def on_startup():
     con.close()
     recover_svg_generations()
     threading.Thread(target=scheduler_loop, daemon=True).start()
+    threading.Thread(target=warm_relay_model_cache, daemon=True).start()
     print("内置定时器已启动（每 30 秒检查评测和 SVG 动画到期状态）")
 
 
