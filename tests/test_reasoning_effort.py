@@ -108,6 +108,26 @@ class ReasoningSettingsTests(unittest.TestCase):
         self.assertEqual(self.client.put("/api/settings", json={"reasoning_effort": "low"}).status_code, 200)
         self.assertEqual(self.client.get("/api/settings").json()[key], 4)
 
+    def test_svg_score_alert_defaults_and_persists(self):
+        enabled_key, threshold_key = "svg_score_alert_enabled", "svg_score_alert_threshold"
+        settings = self.client.get("/api/settings").json()
+        self.assertTrue(settings[enabled_key])
+        self.assertEqual(settings[threshold_key], 70)
+        for enabled in (False, True):
+            self.assertEqual(self.client.put("/api/settings", json={enabled_key: enabled}).status_code, 200)
+            self.assertEqual(self.client.get("/api/settings").json()[enabled_key], enabled)
+        for threshold in (0, 55.5, 100):
+            self.assertEqual(self.client.put("/api/settings", json={threshold_key: threshold}).status_code, 200)
+            self.assertEqual(self.client.get("/api/settings").json()[threshold_key], threshold)
+        for invalid in (-0.1, 100.1):
+            self.assertEqual(self.client.put("/api/settings", json={threshold_key: invalid}).status_code, 422)
+        # 保存其他设置时不能覆盖已经持久化的告警配置。
+        self.client.put("/api/settings", json={enabled_key: False, threshold_key: 82})
+        self.assertEqual(self.client.put("/api/settings", json={"reasoning_effort": "low"}).status_code, 200)
+        settings = self.client.get("/api/settings").json()
+        self.assertFalse(settings[enabled_key])
+        self.assertEqual(settings[threshold_key], 82)
+
     def test_svg_review_fallback_is_optional_and_must_be_a_different_channel(self):
         primary, backup = "svg_review_relay", "svg_review_fallback_relay"
         self.assertEqual(self.client.get("/api/settings").json()[backup], "")

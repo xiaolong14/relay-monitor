@@ -116,6 +116,9 @@ def load_settings(con):
         # 异常通知：默认关闭，用户填写 Webhook 地址后才推送关键状态变化。
         "webhook_enabled": "0",
         "webhook_url": "",
+        # SVG 低分声音告警：新完成记录低于阈值时前端播报，同批只响一次。
+        "svg_score_alert_enabled": "1",
+        "svg_score_alert_threshold": "70",
     }
     # 首次运行时用 config.json 的 settings 初始化缺省值
     rows = dict(con.execute("SELECT key, value FROM settings").fetchall())
@@ -168,6 +171,8 @@ def load_settings(con):
         "svg_review_prompt": (merged["svg_review_prompt"] or "").strip() or svg_review.DEFAULT_REVIEW_PROMPT,
         "webhook_enabled": merged["webhook_enabled"] == "1",
         "webhook_url": merged["webhook_url"],
+        "svg_score_alert_enabled": merged["svg_score_alert_enabled"] == "1",
+        "svg_score_alert_threshold": float(merged["svg_score_alert_threshold"]),
         "last_auto_date": merged.get("last_auto_date", ""),
     }
 
@@ -1709,6 +1714,9 @@ class SettingsIn(BaseModel):
     # 异常通知：缺省表示不修改；地址留空并启用会被拒绝。
     webhook_enabled: bool | None = None
     webhook_url: str | None = None
+    # 低分声音告警设置；缺省表示不修改。
+    svg_score_alert_enabled: bool | None = None
+    svg_score_alert_threshold: float | None = Field(default=None, ge=0, le=100)
 
 
 class QuestionIn(BaseModel):
@@ -2178,6 +2186,12 @@ def update_settings(body: SettingsIn):
         save_setting(con, "webhook_enabled", 1 if enabled else 0)
         save_setting(con, "webhook_url", url)
         print(f"[设置] 异常通知已{'启用' if enabled else '关闭'}")
+    if body.svg_score_alert_enabled is not None:
+        save_setting(con, "svg_score_alert_enabled", 1 if body.svg_score_alert_enabled else 0)
+        print(f"[设置] SVG 低分声音告警已{'开启' if body.svg_score_alert_enabled else '关闭'}")
+    if body.svg_score_alert_threshold is not None:
+        save_setting(con, "svg_score_alert_threshold", body.svg_score_alert_threshold)
+        print(f"[设置] SVG 低分告警阈值已更新：{body.svg_score_alert_threshold:g} 分")
     # 周期或时段变更后，立即按新配置重算下一次自动生成时间。
     if body.svg_interval_minutes is not None or body.svg_time_windows is not None:
         current = load_settings(con)
