@@ -1,0 +1,1001 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>relay-monitor 需求评估与产品规划</title>
+<style>
+:root {
+  --bg: #f3f6f5;
+  --surface: #ffffff;
+  --ink: #1b2422;
+  --muted: #65716c;
+  --line: #dce5e1;
+  --line-strong: #c7d4cf;
+  --accent: #0f6b5c;
+  --accent-soft: #e7f3ef;
+  --amber: #8a5a00;
+  --red: #a92f24;
+  --code-bg: #eef3f1;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  font-size: 15px;
+  line-height: 1.75;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  font-size: 0.88em;
+  background: var(--code-bg);
+  color: #24433a;
+  padding: 1px 5px;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+}
+pre {
+  background: #101a18;
+  color: #e6efeb;
+  padding: 18px 20px;
+  border-radius: 8px;
+  overflow: auto;
+  line-height: 1.6;
+  font-size: 13px;
+  border: 1px solid #1f312c;
+}
+pre code { background: transparent; color: inherit; padding: 0; font-size: inherit; }
+.shell { display: flex; min-height: 100vh; }
+.sidebar {
+  width: 278px;
+  flex: 0 0 278px;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow-y: auto;
+  background: #0f1f1b;
+  color: #cfe0d9;
+  padding: 28px 22px 36px;
+}
+.brand { border-bottom: 1px solid rgba(255,255,255,.12); padding-bottom: 18px; margin-bottom: 18px; }
+.brand .eyebrow { margin: 0 0 6px; font-size: 11px; letter-spacing: .16em; text-transform: uppercase; color: #7fb7a7; }
+.brand h1 { margin: 0; font-size: 18px; line-height: 1.45; color: #ffffff; font-weight: 650; }
+.brand .date { margin-top: 8px; font-size: 12px; color: #8aa79d; }
+.toc-label { margin: 0 0 10px; font-size: 11px; letter-spacing: .12em; color: #7fb7a7; }
+.sidebar nav ul { list-style: none; margin: 0; padding: 0; }
+.sidebar nav li { margin: 2px 0; }
+.sidebar nav a {
+  display: block;
+  color: #cfe0d9;
+  font-size: 13px;
+  line-height: 1.5;
+  padding: 5px 8px;
+  border-radius: 5px;
+  text-decoration: none;
+}
+.sidebar nav a:hover { background: rgba(255,255,255,.08); color: #ffffff; }
+.sidebar nav ul ul { margin-left: 10px; border-left: 1px solid rgba(255,255,255,.1); padding-left: 8px; }
+.sidebar nav ul ul a { font-size: 12px; color: #a9c1b8; }
+.sidebar-foot { margin-top: 26px; padding-top: 14px; border-top: 1px solid rgba(255,255,255,.12); font-size: 11.5px; color: #7f9a90; line-height: 1.6; }
+.main { flex: 1; min-width: 0; padding: 42px 54px 90px; }
+.content { max-width: 1060px; margin: 0 auto; }
+.doc-header { padding-bottom: 22px; border-bottom: 2px solid var(--ink); margin-bottom: 8px; }
+.doc-header .kicker { margin: 0 0 8px; color: var(--accent); font-size: 12px; letter-spacing: .14em; font-weight: 700; }
+.doc-header h1 { margin: 0 0 18px; font-size: 31px; line-height: 1.3; letter-spacing: -.01em; }
+.meta {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 4px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px 16px;
+}
+.meta-row { display: grid; grid-template-columns: 86px 1fr; gap: 12px; font-size: 13px; line-height: 1.6; }
+.meta-key { color: var(--muted); }
+.meta-value { color: var(--ink); overflow-wrap: anywhere; }
+h2 {
+  margin: 46px 0 14px;
+  padding-left: 12px;
+  border-left: 4px solid var(--accent);
+  font-size: 24px;
+  line-height: 1.4;
+  letter-spacing: -.01em;
+  scroll-margin-top: 18px;
+}
+h3 { margin: 30px 0 10px; font-size: 18px; line-height: 1.5; scroll-margin-top: 18px; }
+h4 { margin: 22px 0 8px; font-size: 15.5px; }
+p { margin: 10px 0; }
+ul, ol { margin: 10px 0; padding-left: 22px; }
+li { margin: 4px 0; }
+strong { color: #12201c; }
+hr { border: none; border-top: 1px solid var(--line); margin: 34px 0; }
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 14px 0 20px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  font-size: 13.2px;
+  line-height: 1.62;
+}
+th, td {
+  border: 1px solid var(--line);
+  padding: 7px 9px;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+th { background: #e8f0ed; color: #17352d; font-weight: 650; white-space: nowrap; }
+tbody tr:nth-child(even) { background: #fafcfb; }
+tbody tr:hover { background: var(--accent-soft); }
+td.p0 { color: var(--red); font-weight: 650; }
+td.p1 { color: var(--amber); font-weight: 650; }
+td.p2 { color: #4b5a55; font-weight: 600; }
+.doc-foot { margin-top: 46px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12.5px; }
+@media (max-width: 1000px) {
+  .shell { display: block; }
+  .sidebar { position: static; width: auto; height: auto; flex: none; padding: 20px 18px 22px; }
+  .sidebar nav ul { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+  .sidebar nav ul ul { display: none; }
+  .sidebar-foot { display: none; }
+  .main { padding: 26px 18px 64px; }
+  .doc-header h1 { font-size: 26px; }
+  .meta-row { grid-template-columns: 78px 1fr; }
+}
+@media print {
+  body { background: #fff; font-size: 11.5pt; }
+  .sidebar { display: none; }
+  .main { padding: 0; }
+  .content { max-width: none; }
+  .doc-header { border-bottom-width: 1px; }
+  h2 { page-break-after: avoid; border-left-width: 3px; }
+  h3 { page-break-after: avoid; }
+  table { page-break-inside: auto; font-size: 9.5pt; }
+  tr { page-break-inside: avoid; }
+  pre { white-space: pre-wrap; }
+}
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand">
+      <p class="eyebrow">Product Review</p>
+      <h1>relay-monitor<br>需求评估与产品规划</h1>
+      <div class="date">2026-12-15 · main @ 4460c14</div>
+    </div>
+    <p class="toc-label">目录</p>
+    <nav><ul><li><a href="#结论速览">结论速览</a></li><li><a href="#一核实方法与关键事实">一、核实方法与关键事实</a><ul><li><a href="#11-判分与基线链路">1.1 判分与基线链路</a></li><li><a href="#12-模型在代码里具体指什么">1.2 “模型”在代码里具体指什么</a></li><li><a href="#13-绘制并发控制在哪里">1.3 绘制并发控制在哪里</a></li><li><a href="#14-其他相关现状">1.4 其他相关现状</a></li></ul></li><li><a href="#二需求一评分错判标注与训练集">二、需求一：评分错判标注与“训练集”</a><ul><li><a href="#21-现状与证据">2.1 现状与证据</a></li><li><a href="#22-真实问题">2.2 真实问题</a></li><li><a href="#23-是否值得做">2.3 是否值得做</a></li><li><a href="#24-方案对比">2.4 方案对比</a></li><li><a href="#25-标注后如何影响基线与日报">2.5 标注后如何影响基线与日报</a></li><li><a href="#26-证据快照">2.6 证据快照</a></li><li><a href="#27-交互流程">2.7 交互流程</a></li><li><a href="#28-风险">2.8 风险</a></li><li><a href="#29-验收标准">2.9 验收标准</a></li><li><a href="#210-优先级工作量与归属">2.10 优先级、工作量与归属</a></li></ul></li><li><a href="#三需求二模型列表缓存">三、需求二：模型列表缓存</a><ul><li><a href="#31-现状与证据">3.1 现状与证据</a></li><li><a href="#32-真实问题">3.2 真实问题</a></li><li><a href="#33-是否值得做">3.3 是否值得做</a></li><li><a href="#34-方案对比">3.4 方案对比</a></li><li><a href="#35-风险">3.5 风险</a></li><li><a href="#36-验收标准">3.6 验收标准</a></li><li><a href="#37-优先级工作量与归属">3.7 优先级、工作量与归属</a></li></ul></li><li><a href="#四需求三同一渠道-svg-并发生成">四、需求三：同一渠道 SVG 并发生成</a><ul><li><a href="#41-现状与证据">4.1 现状与证据</a></li><li><a href="#42-真实问题">4.2 真实问题</a></li><li><a href="#43-是否值得做">4.3 是否值得做</a></li><li><a href="#44-方案对比">4.4 方案对比</a></li><li><a href="#45-实现要点">4.5 实现要点</a></li><li><a href="#46-前端如何同时展示多个生成中任务">4.6 前端如何同时展示多个生成中任务</a></li><li><a href="#47-风险">4.7 风险</a></li><li><a href="#48-验收标准">4.8 验收标准</a></li><li><a href="#49-优先级工作量与归属">4.9 优先级、工作量与归属</a></li></ul></li><li><a href="#五其他体验优化建议">五、其他体验优化建议</a></li><li><a href="#六实施顺序">六、实施顺序</a></li><li><a href="#七需要评审确认的决策">七、需要评审确认的决策</a></li><li><a href="#八关键证据索引">八、关键证据索引</a></li></ul></nav>
+    <div class="sidebar-foot">只读代码评估。未修改代码，未触碰 data/、generated/、reports/、logs/。结论均附文件与行号。</div>
+  </aside>
+  <main class="main">
+    <div class="content">
+      <header class="doc-header">
+        <p class="kicker">产品评审文档</p>
+        <h1>relay-monitor 需求评估与产品规划</h1>
+        <div class="meta"><div class="meta-row"><span class="meta-key">评审对象</span><span class="meta-value">xiaolong14/relay-monitor，默认分支 main，本次核实提交 <code>4460c14</code></span></div><div class="meta-row"><span class="meta-key">文档日期</span><span class="meta-value">2026-12-15</span></div><div class="meta-row"><span class="meta-key">评估范围</span><span class="meta-value">用户提出的三项需求，以及一并给出的体验优化建议</span></div><div class="meta-row"><span class="meta-key">工作方式</span><span class="meta-value">只读代码核实。本轮不修改代码，不触碰 <code>data/</code>、<code>generated/</code>、<code>reports/</code>、<code>logs/</code>。文中结论均给出文件与行号，未运行真实评测，未做浏览器走查，相关判断已标注。</span></div></div>
+      </header>
+      <h2 id="结论速览">结论速览</h2>
+<table>
+<thead>
+<tr>
+<th>编号</th>
+<th>需求</th>
+<th>评估结论</th>
+<th>优先级</th>
+<th>工作量</th>
+<th>主责角色</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>评分不准确时一键标注，错判数据进入训练集</td>
+<td>值得做，但要拆成“标注与基线隔离”和“训练集”两阶段。训练集部分当前没有可训练模型，先做校准集与回归集</td>
+<td>P0（标注与基线隔离）/ P2（训练）</td>
+<td>L（核心链路），导出为 S</td>
+<td>后端、前端、测试</td>
+</tr>
+<tr>
+<td>2</td>
+<td>拉取过的模型需要缓存</td>
+<td>值得做。这里的“模型”是上游模型清单，不是本地权重；已选模型本来就会持久化，丢的是候选列表</td>
+<td>P1</td>
+<td>S</td>
+<td>后端、前端</td>
+</tr>
+<tr>
+<td>3</td>
+<td>同一渠道生成中允许再发一个绘制请求</td>
+<td>值得做，但不能直接拆掉限制。需要每渠道并发上限、全局限流和排队，否则会把上游打挂或造成重复扣费</td>
+<td>P1</td>
+<td>M</td>
+<td>后端、前端、测试、协议</td>
+</tr>
+<tr>
+<td>4</td>
+<td>报告同时导出 HTML 与 Markdown</td>
+<td>值得做，属于既有偏好，当前只有 HTML</td>
+<td>P1</td>
+<td>S</td>
+<td>后端、前端</td>
+</tr>
+<tr>
+<td>5</td>
+<td>从分数看到原始响应与判分理由</td>
+<td>值得做，是需求 1 的前置能力。当前只保存聚合分，逐题原始响应会被下一次评测覆盖</td>
+<td>P0（与需求 1 合并）</td>
+<td>含在需求 1 的 L 内</td>
+<td>后端、前端</td>
+</tr>
+<tr>
+<td>6</td>
+<td>长任务状态与重启恢复</td>
+<td>可以延后。评测任务状态只在内存，重启会丢失；SVG 已有恢复机制，可复用思路</td>
+<td>P2</td>
+<td>M</td>
+<td>后端</td>
+</tr>
+<tr>
+<td>7</td>
+<td>异常主动通知</td>
+<td>可以延后。当前没有 webhook、邮件或站内通知实现</td>
+<td>P2</td>
+<td>M</td>
+<td>后端、运维</td>
+</tr>
+</tbody>
+</table>
+<p>工作量口径：S 表示单模块小改，M 表示跨 2 至 3 个模块，L 表示跨层链路改造并包含数据迁移与回归。这里只估改动面，不给工期。</p>
+<hr />
+<h2 id="一核实方法与关键事实">一、核实方法与关键事实</h2>
+<p>本次只读核查了 <code>monitor.py</code>、<code>server.py</code>、<code>static/index.html</code>、<code>relay_monitor/</code>、<code>providers/</code>、<code>tests/</code>、<code>README.md</code> 和 <code>config.json</code>。核实开始时仓库工作区没有未提交改动，核实基线的提交为 <code>4460c14</code>。</p>
+<h3 id="11-判分与基线链路">1.1 判分与基线链路</h3>
+<p>当前链路可以概括为：</p>
+<pre><code class="language-text">固定题库
+  → gen_provider_yaml 生成 promptfoo 配置
+  → promptfoo 调用上游渠道，逐题产生 response.output 与断言结果
+  → 编程题由本地 codegrade 覆盖分数
+  → parse_results 汇总为 score / passed / total / latency / error_info
+  → evaluate 写入 runs 表
+  → aggregate_day 聚合当天多次评测
+  → scores_before 取最近 N 天日均分
+  → day_status 与基线比较，得出正常 / 疑似掺水 / 观察期 / 评测异常
+  → render_html 写日报，pick_best 选推荐站点
+</code></pre>
+<p>对应证据：</p>
+<ul>
+<li>题库配置与断言生成：<code>monitor.py:67-167</code>。数字答案用数值精确匹配，其他答案用 <code>contains</code>，编程题在 promptfoo 侧断言恒真（<code>monitor.py:128-166</code>）。</li>
+<li>编程题本地判分：<code>monitor.py:220-286</code>，在 429 重测合并后、汇总前覆盖分数（<code>monitor.py:524-527</code>）。</li>
+<li>逐题结果只在这一步被读取：<code>monitor.py:548-607</code>。<code>parse_results</code> 只返回分数、通过数、延迟和错误统计，不返回逐题明细，也不落库。</li>
+<li>评测记录表结构：<code>monitor.py:678-692</code>，字段只有 <code>run_id/date/relay/score/passed/total/latency/error_detail</code> 等聚合信息。</li>
+<li>写库与判定：<code>monitor.py:987-1053</code>。</li>
+<li>当天聚合：<code>monitor.py:790-833</code>，按题目数加权平均。</li>
+<li>基线取样：<code>monitor.py:937-959</code>，取该日期之前最近 N 天的日均分，按日期聚合后直接求平均。</li>
+<li>状态判定：<code>monitor.py:962-984</code>，当日聚合分低于基线超过阈值记为“疑似掺水”。</li>
+<li>日报生成与落盘：<code>monitor.py:1096-1202</code>、<code>monitor.py:1332-1338</code>。</li>
+</ul>
+<p>这条链路有一个关键缺口：逐题证据没有持久化。<code>run_promptfoo</code> 的原始输出固定写到 <code>generated/results_{tag}.json</code>（<code>monitor.py:475-483</code>），下一次评测会覆盖同一个文件；<code>run_all</code> 也没有把这批结果按 <code>run_id</code> 归档（<code>monitor.py:1276-1288</code>）。因此，如果测试人员在第二天才标注“这次评分不对”，原始响应很可能已经不存在。需求 1 如果没有先补上证据快照，标注就只能记录一个主观结论，无法追溯。</p>
+<h3 id="12-模型在代码里具体指什么">1.2 “模型”在代码里具体指什么</h3>
+<p>代码里的“模型”有两层含义，但都不是本地模型：</p>
+<ul>
+<li>渠道配置里的 <code>model</code> 字段，是一个上游模型 ID 字符串，例如 <code>gpt-4o</code>。它保存在 <code>relays</code> 表（<code>monitor.py:610-628</code>），读取在 <code>monitor.py:914-934</code>。</li>
+<li>前端“拉取模型”拉的是上游 <code>/models</code> 返回的模型 ID 列表，用于下拉选择。接口在 <code>server.py:1002-1011</code>，拉取逻辑在 <code>server.py:894-930</code>。</li>
+</ul>
+<p>仓库里没有本地生成模型或本地判分模型的权重、推理代码或训练代码。全仓检索没有发现 <code>torch</code>、<code>transformers</code>、<code>onnx</code>、<code>model_path</code> 之类的实现；<code>relay_monitor/datasets.py:148</code> 出现的 <code>split=train</code> 只是 MATH 数据集的分片参数，不是本地训练。SVG 评分用的是另一个上游渠道的视觉模型（<code>server.py:329-404</code>），同样不是本地模型。</p>
+<p>因此，需求 2 应该理解为“缓存上游模型清单”。用户已经选择的模型 ID 本来就会写入 <code>relays.model</code>，重启不会丢；丢的是候选列表，重启或刷新页面后下拉框只剩当前模型，需要重新点“拉取”。</p>
+<h3 id="13-绘制并发控制在哪里">1.3 绘制并发控制在哪里</h3>
+<p>同一渠道同一时间只能有一个生成任务，这个限制在数据库层，不在前端：</p>
+<ul>
+<li><code>init_db</code> 为 <code>svg_generations</code> 建立了部分唯一索引：<code>WHERE status IN ('queued','generating')</code> 时，<code>relay</code> 唯一（<code>monitor.py:724-750</code>）。注释明确写着“同一渠道同一时间只允许一条活动任务，避免重复请求造成重复扣费”。</li>
+<li>插入任务时捕获 <code>sqlite3.IntegrityError</code>，查到同渠道活动任务就返回 <code>None</code>（<code>server.py:571-590</code>）。</li>
+<li>启动任务时，冲突的渠道被跳过；全部冲突时返回 <code>already_running</code>（<code>server.py:593-648</code>）。</li>
+<li>测试也把这个行为固定下来了：<code>tests/test_svg_queue.py:15-38</code> 断言第二次插入返回 <code>None</code>，<code>tests/test_svg_queue.py:40-73</code> 验证迁移会关闭重复活动记录。</li>
+</ul>
+<p>另外还有两层并发限制：</p>
+<ul>
+<li>全局线程池只有 3 个 worker：<code>SVG_WORKER_COUNT = 3</code>（<code>server.py:51</code>），<code>SVG_POOL = ThreadPoolExecutor(max_workers=SVG_WORKER_COUNT)</code>（<code>server.py:252</code>）。所有渠道共用这个池。</li>
+<li>单条任务从生成到 AI 评分都在同一个 worker 里完成（<code>server.py:445-532</code>），评分期间也占着池位。</li>
+<li>服务端没有显式的按渠道限流或排队器。<code>queued</code> 只是数据库里的状态；任务创建后直接提交给全局线程池，由线程池内部的等待队列承接（<code>server.py:535-568</code>）。</li>
+</ul>
+<p>前端表格本身已经能显示多条记录：每条 <code>svg_generations</code> 一行，生成中有独立的转圈图标和计时器，完成记录有独立 iframe 预览（<code>static/index.html:1209-1333</code>，预览在 <code>static/index.html:1263-1265</code>）。真正的阻塞点在服务端入口和数据库索引，不在展示层。</p>
+<h3 id="14-其他相关现状">1.4 其他相关现状</h3>
+<ul>
+<li>日报只有 HTML：<code>render_html</code> 直接拼 HTML 字符串（<code>monitor.py:1096-1202</code>），<code>run_all</code> 只写 <code>reports/{date}.html</code> 和 <code>latest.html</code>（<code>monitor.py:1337-1338</code>），下载接口也只返回 HTML（<code>server.py:1563-1569</code>），前端“日报”按钮直接打开 HTML（<code>static/index.html:1418-1421</code>）。仓库里没有 Markdown 日报实现。</li>
+<li>逐题追溯能力不足：仪表盘能展开同一天的多次评测，但每次只有分数、通过数、延迟和错误摘要（<code>server.py:742-798</code>，前端 <code>static/index.html:931-960</code>），看不到题目、原始回答和判分理由。</li>
+<li>评测运行状态只在内存：<code>RUN_STATE</code> 是模块级字典（<code>server.py:47</code>），<code>worker</code> 结束后复位（<code>server.py:801-828</code>），启动时只恢复 SVG 任务（<code>server.py:1588-1601</code>），没有评测任务的持久化或续跑。</li>
+<li>没有异常通知：全仓没有 webhook、SMTP、企业微信或飞书通知的实现；<code>relay_monitor/stream_transport.py:3</code> 的 <code>email.message</code> 只是解析 HTTP 头。</li>
+<li>题库可以多版本，但切换版本后基线口径会变。README 已提示“切换版本后建议重新观察几天基线”（<code>README.md:252</code>），说明题库变化本身就会影响可比性。</li>
+</ul>
+<hr />
+<h2 id="二需求一评分错判标注与训练集">二、需求一：评分错判标注与“训练集”</h2>
+<h3 id="21-现状与证据">2.1 现状与证据</h3>
+<p>当前评测结果只有“通过/不通过”和聚合分，没有人工反馈入口：</p>
+<ul>
+<li><code>runs</code> 表没有标注、复核、测试数据、证据快照等字段（<code>monitor.py:678-692</code>）。</li>
+<li><code>evaluate</code> 写入后立即按当天聚合结果判定状态（<code>monitor.py:987-1053</code>），没有“这次是测试”或“这次评分不可信”的概念。</li>
+<li>日报只展示自动结果，没有“已人工修正/已排除”的口径（<code>monitor.py:1096-1202</code>）。</li>
+<li>逐题原始响应只在 <code>generated/results_{tag}.json</code> 临时存在，下一次评测覆盖（<code>monitor.py:475-483</code>）。</li>
+</ul>
+<h3 id="22-真实问题">2.2 真实问题</h3>
+<p>用户提出的“一键标注当前不准确”和“测试人员标注评分打错的地方”，背后其实是三个问题叠在一起：</p>
+<ol>
+<li>分数不可信时没有反馈通道。测试人员只能口头说“这次不对”，系统继续把这次分数写进当天聚合和后续基线。</li>
+<li>错判原因无法区分。是上游站点答错了、本地判分器判错了，还是题库答案本身有问题？三种原因对基线和日报的影响完全不同，但当前数据结构无法区分。</li>
+<li>缺少可追溯的逐题证据。没有原始响应、题目、判分器和自动分，标注只能是一句主观判断，后续无法复核，也无法做成回归集。</li>
+</ol>
+<h3 id="23-是否值得做">2.3 是否值得做</h3>
+<p>值得做，而且应该放在 P0。这个系统的主价值是“用基线判断掺水”，基线一旦被错判污染，推荐站点和“疑似掺水”结论都会失真。标注不是锦上添花，而是让基线可信的必要反馈回路。</p>
+<p>但“训练集”需要重新定义。当前判分主要是规则：数字答案走数值匹配，文本答案走 <code>contains</code>，编程题走本地代码执行（<code>monitor.py:128-166</code>、<code>monitor.py:220-286</code>）。这些规则没有可训练的模型参数。人工标注现在最直接的用途是：</p>
+<ul>
+<li>修正判分规则和题库错误；</li>
+<li>形成固定的回归集，防止后续改判分器时再次犯同样的错；</li>
+<li>为未来可能引入的 LLM 判分器积累校准数据。</li>
+</ul>
+<p>如果直接承诺“训练模型”，当前没有训练链路，也没有本地模型，容易做成一个只能存数据、无法验证效果的功能。建议产品口径写成“判分校准集与回归集”，把“训练集”作为后续可选的导出用途。</p>
+<h3 id="24-方案对比">2.4 方案对比</h3>
+<table>
+<thead>
+<tr>
+<th>方案</th>
+<th>做法</th>
+<th>优点</th>
+<th>缺点</th>
+<th>适用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A. 运行级一键标记</td>
+<td>只给整次评测打一个“不准确/测试版本”标签，不改基线</td>
+<td>改动最小，能快速收集反馈</td>
+<td>无法定位错判点；不解决基线污染；标注不可追溯</td>
+<td>只适合作为临时过渡</td>
+</tr>
+<tr>
+<td>B. 运行级 + 题级标注 + 证据快照 + 基线隔离</td>
+<td>整次可标“测试/不准确”，题级可选原因；保存逐题快照；按原因决定是否影响基线</td>
+<td>能真正修正口径，能追溯，能导出回归集</td>
+<td>涉及数据库、评测链路、日报和前端，工作量最大</td>
+<td>推荐，作为 P0</td>
+</tr>
+<tr>
+<td>C. 自动复核</td>
+<td>用第二个模型或第二套规则重判，人工只复核分歧</td>
+<td>人工成本低，能发现系统性错判</td>
+<td>需要额外的评分渠道和成本；第二套判分也可能错；结论仍需人工确认</td>
+<td>可作为 B 的后续增强，不建议先做</td>
+</tr>
+</tbody>
+</table>
+<p>推荐 B。A 可以作为 B 的第一阶段入口，但不能作为最终形态。</p>
+<h3 id="25-标注后如何影响基线与日报">2.5 标注后如何影响基线与日报</h3>
+<p>这是本需求最重要的产品决策。建议把“标注”与“改基线”分开：一键标注默认只记录，不立刻改写历史；只有明确原因并确认后，才影响基线。这样既保留反馈速度，又避免误操作。</p>
+<table>
+<thead>
+<tr>
+<th>错判原因</th>
+<th>是否影响基线</th>
+<th>日报口径</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>上游站点问题</td>
+<td>不影响</td>
+<td>保留原分数，显示“已质疑，保留原判定”</td>
+<td>上游确实降智或答错，是系统要捕捉的信号；如果人工一标就排除，会掩盖真实掺水</td>
+</tr>
+<tr>
+<td>本地判分器问题</td>
+<td>影响</td>
+<td>该次评测或该题不计入基线；显示“已修正/已排除”</td>
+<td>这是真正的误判，继续参与会污染基线。能修正分数时优先用修正分，不能修正时整次排除</td>
+</tr>
+<tr>
+<td>题库本身问题</td>
+<td>影响，且是题目级全局影响</td>
+<td>该题从所有站点的正式口径中排除；显示“题库题目标记为无效”</td>
+<td>题目答案错、题意有歧义或版本漂移，影响所有站点。需要二次确认，避免把“模型答错”误判成“题库错”</td>
+</tr>
+<tr>
+<td>不确定</td>
+<td>不影响</td>
+<td>显示“待复核”，不改变判定</td>
+<td>先收集证据，由第二个人或后续复核决定</td>
+</tr>
+</tbody>
+</table>
+<p>“测试版本”可以落在运行级：把这次评测标记为 <code>experimental</code>，不进入推荐、不进入基线，但在“测试记录”里保留。这样测试人员可以放心地跑实验，不会影响正式结论。运行级和题级的关系是：</p>
+<ul>
+<li>运行级 <code>experimental</code>：整次不参与正式口径。</li>
+<li>运行级 <code>inaccurate</code>：整次存疑，按原因决定是否排除。</li>
+<li>题级 <code>wrong</code>：只影响对应题目，适合精确修正。</li>
+<li>题级 <code>confirmed</code>：人工确认自动判分正确，可用于校准集的正样本。</li>
+</ul>
+<p>基线污染的具体传导路径是：<code>scores_before</code> 取该日期之前所有 <code>score IS NOT NULL</code> 的记录，按天聚合成日均分，再取最近 <code>baseline_days</code> 天求平均（<code>monitor.py:937-959</code>）；<code>day_status</code> 用这个平均值做比较（<code>monitor.py:962-984</code>）。默认 <code>baseline_days=7</code>、<code>min_history_days=3</code>、<code>drop_threshold=8</code>（<code>config.json:29-31</code>）。一次错判会先影响当天的聚合分，然后作为 7 天基线中的一天继续影响后续判定，直到滑出窗口。一次低分错判会把基线拉低，让后面的真实降智更难触发“疑似掺水”；一次高分错判会把基线拉高，让正常波动被误判为掺水。两个方向都会发生。</p>
+<p><code>aggregate_day</code> 还按题目数加权（<code>monitor.py:790-833</code>），题目多的一次评测权重更大。如果错判发生在题量大的那一次，对当天聚合的影响会被放大。</p>
+<p>因此，基线查询需要引入“正式口径”：</p>
+<ul>
+<li>只统计 <code>baseline_eligible=1</code> 的评测；</li>
+<li>本地判分器或题库原因被修正时，使用修正后的分数，或排除该次；</li>
+<li>当天没有正式评测时，状态显示“无正式数据”，不要退回“无数据”或“评测异常”；</li>
+<li>日报显示口径说明：正式评测次数、排除次数、标注数量、基线天数。</li>
+</ul>
+<p>还有一个审计问题：日报是生成时的快照。标注后不应该悄悄改写已经发出的历史日报。建议保留原日报，提供“按新口径重算并生成修订版”的显式操作，修订版标注 <code>revision</code> 和重算时间。这样历史结论可追溯，不会出现“昨天的日报今天变了但没人知道”的情况。</p>
+<h3 id="26-证据快照">2.6 证据快照</h3>
+<p>证据快照应该在评测写入时保存，而不是等标注时再去找文件。原因是原始结果文件会被覆盖（<code>monitor.py:475-483</code>），而标注可能发生在几天后。</p>
+<p>建议至少保存以下字段：</p>
+<table>
+<thead>
+<tr>
+<th>字段</th>
+<th>用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>run_id</code>、<code>date</code>、<code>relay</code>、<code>relay_label</code></td>
+<td>定位到哪一轮、哪个站点</td>
+</tr>
+<tr>
+<td><code>protocol</code>、<code>model_id</code></td>
+<td>区分协议和模型快照，避免后续改配置后无法复现</td>
+</tr>
+<tr>
+<td><code>question_version_id</code>、<code>question_id</code>、<code>question_text</code>、<code>expected_answer</code>、<code>qtype</code></td>
+<td>定位题目和题库版本，区分题库问题</td>
+</tr>
+<tr>
+<td><code>raw_output</code></td>
+<td>模型原始回答，用于人工复核</td>
+</tr>
+<tr>
+<td><code>auto_score</code>、<code>grader</code>、<code>grader_detail</code></td>
+<td>自动分、判分器类型（数值/包含/代码执行）、判分理由或失败原因</td>
+</tr>
+<tr>
+<td><code>latency_ms</code>、<code>error</code></td>
+<td>辅助判断是上游错误还是判分错误</td>
+</tr>
+<tr>
+<td><code>snapshot_at</code></td>
+<td>快照时间</td>
+</tr>
+<tr>
+<td><code>label</code>、<code>cause</code>、<code>note</code>、<code>annotator</code>、<code>labeled_at</code>、<code>corrected_score</code></td>
+<td>人工标注与修正</td>
+</tr>
+</tbody>
+</table>
+<p>存储上建议分两层：</p>
+<ul>
+<li><code>run_question_snapshots</code>：每轮每站每题一行，保存原始响应和自动判分结果。原始响应设置单题大小上限，超长内容落到 <code>data/evidence/</code> 文件，数据库只存路径和摘要，避免 SQLite 无限膨胀。</li>
+<li><code>score_labels</code>：标注记录，支持运行级和题级，保存标注人、原因、备注、修正分、状态（待复核/已确认/已驳回）和时间。标注只追加，不覆盖历史；需要修改时新增一条修订记录。</li>
+</ul>
+<p>另外需要保存判分器版本。现在的判分规则写在 <code>gen_provider_yaml</code> 和 <code>codegrade.py</code> 里，规则一变，旧标注的可比性就下降。快照里记录一个 <code>grader_version</code>，导出校准集时一并带上，后续才能解释“为什么同一道题以前判对、现在判错”。</p>
+<h3 id="27-交互流程">2.7 交互流程</h3>
+<p>建议的最小流程：</p>
+<ol>
+<li>仪表盘每行增加“标注”入口。点击后弹出面板，默认选中“整次评测”。</li>
+<li>面板第一层是运行级选项：“标记为测试数据（不计入日报与基线）”“标记为评分不准确”“标记为正常”。选择“不准确”后必须选择原因。</li>
+<li>面板第二层是题级列表：题目、模型原始回答、自动分、判分器、错误信息。测试人员可以逐题标“判分错误/题库错误/上游答错/确认正确”，并填写备注。</li>
+<li>提交后，记录标注人和时间。运行级 <code>experimental</code> 立即从推荐和基线中排除；<code>inaccurate</code> 默认只记录，原因明确后再确认是否影响基线。</li>
+<li>日报和仪表盘显示标注徽标。鼠标悬停可以看到原因、标注人、时间和原始分/修正分。</li>
+<li>设置页或独立“标注管理”页支持筛选、复核、导出 JSONL。导出内容包括快照、标签、判分器版本、题库版本和代码提交号。</li>
+</ol>
+<p>标注人身份需要说明：当前系统没有登录和权限体系。建议先用本地设置里的“操作人名称”，默认取系统用户名，允许手动填写。它是自述身份，不是认证身份；如果未来要多人协作，再引入登录和角色权限。</p>
+<h3 id="28-风险">2.8 风险</h3>
+<table>
+<thead>
+<tr>
+<th>风险</th>
+<th>影响</th>
+<th>应对</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>标注被用来掩盖真实降智</td>
+<td>把上游问题标成本地判分问题，基线被排除，掺水结论消失</td>
+<td>上游原因不改变基线；影响基线的标注需要原因和备注；保留审计记录；支持第二人复核</td>
+</tr>
+<tr>
+<td>历史数据无法精确重算</td>
+<td>旧评测没有逐题快照，题级修正无法回溯</td>
+<td>旧数据默认只记录、不改历史；明确显示“不可精确重算”；新快照上线后再支持题级重算</td>
+</tr>
+<tr>
+<td>数据库膨胀</td>
+<td>每轮每站每题都存原始响应，长期占用磁盘</td>
+<td>单题大小上限；超长内容落文件；按保留策略归档；导出后可清理</td>
+</tr>
+<tr>
+<td>密钥或敏感信息泄漏</td>
+<td>原始响应或错误信息可能回显 Key</td>
+<td>写入前脱敏；不保存请求头；沿用 SVG 失败日志的脱敏思路（<code>server.py:282-296</code>）</td>
+</tr>
+<tr>
+<td>判分器版本漂移</td>
+<td>旧标注和新规则不可比</td>
+<td>快照记录 <code>grader_version</code>；导出带版本；规则变更时重跑回归集</td>
+</tr>
+<tr>
+<td>日报口径不一致</td>
+<td>历史日报与新基线对不上</td>
+<td>日报保留快照；重算生成修订版；显示 revision 和口径说明</td>
+</tr>
+<tr>
+<td>单用户身份不可信</td>
+<td>无法追责</td>
+<td>先记录自述操作人；后续引入登录；关键操作保留审计</td>
+</tr>
+</tbody>
+</table>
+<h3 id="29-验收标准">2.9 验收标准</h3>
+<ol>
+<li>在仪表盘对某次评测点击“标记为测试数据”，该次评测不进入推荐、不进入基线；日报显示“测试记录（未计入）”；原分数仍然可查。</li>
+<li>对某次评测标注“本地判分器错误”，并确认影响基线后，下一次基线计算排除该次；该站当天如果没有其他正式评测，状态显示“无正式数据”，而不是“无数据”。</li>
+<li>对某次评测标注“上游站点问题”，基线不变；日报显示“已质疑，保留原判定”。</li>
+<li>对某道题标注“题库错误”，新评测中该题从所有站点的正式分数中排除；历史数据如果没有逐题快照，显示“不可精确重算”，不做静默改写。</li>
+<li>证据快照包含 2.6 表中的字段；在连续两次新评测之后，仍能从标注面板看到当时那道题的原始回答和自动分。</li>
+<li>导出的 JSONL 每条包含快照、标签、原因、修正分、标注人、时间、题库版本、判分器版本和代码提交号；条数与标注记录一致。</li>
+<li>所有标注只追加不覆盖；修改标注会产生新记录；审计信息完整。</li>
+<li>单元测试覆盖基线过滤、运行级/题级标注、导出；前端至少覆盖标注面板的打开、提交和徽标展示。</li>
+</ol>
+<h3 id="210-优先级工作量与归属">2.10 优先级、工作量与归属</h3>
+<ul>
+<li>优先级：P0。标注、证据快照、基线隔离是一组，不能只做“一键标记”而不改基线。</li>
+<li>工作量：L。涉及新表、评测链路写快照、基线查询过滤、标注 API、前端面板、日报口径、回归测试。训练集导出是 S，可在核心完成后追加。</li>
+<li>归属：后端负责数据模型、快照写入、基线过滤、标注与导出 API；前端负责仪表盘面板、日报徽标、标注管理页；测试负责校准集、回归用例和基线口径验证；协议角色本轮不需要改动；运维负责备份、磁盘保留策略和脱敏检查。</li>
+</ul>
+<hr />
+<h2 id="三需求二模型列表缓存">三、需求二：模型列表缓存</h2>
+<h3 id="31-现状与证据">3.1 现状与证据</h3>
+<ul>
+<li>渠道的当前模型 ID 持久化在 <code>relays.model</code>（<code>monitor.py:610-628</code>、<code>monitor.py:914-934</code>），重启不会丢。</li>
+<li>模型清单每次请求都实时拉上游：<code>list_relay_models</code> 直接调用 <code>fetch_relay_models</code>（<code>server.py:1002-1011</code>），后者用 <code>urllib</code> 请求 <code>/models</code>，超时 30 秒（<code>server.py:894-930</code>）。没有任何服务端缓存。</li>
+<li>前端缓存只是一个内存 Map：<code>const relayModelCache = new Map()</code>（<code>static/index.html:834</code>），拉取后写入（<code>static/index.html:1153-1167</code>）。页面刷新或服务重启后 Map 清空，下拉框回退到当前模型（<code>static/index.html:1147-1150</code>、<code>static/index.html:1516-1522</code>）。</li>
+<li>接口注释也承认这一点：“前端只保存当前会话缓存”（<code>server.py:1004</code>）。</li>
+</ul>
+<h3 id="32-真实问题">3.2 真实问题</h3>
+<p>用户说“每次重启后又要重新拉取”，实际体验是：重启后模型下拉框只剩当前模型，想看别的模型必须再点一次“拉取”，等待上游响应。模型清单变化频率很低，这个重复请求没有必要。</p>
+<p>需要先澄清：这不是“本地生成模型每次重启都要重新加载”。仓库没有本地模型权重；已选模型也不会丢。要缓存的是上游返回的候选模型列表。</p>
+<h3 id="33-是否值得做">3.3 是否值得做</h3>
+<p>值得做，优先级 P1。它不改变评测口径，风险低，收益直接：减少重复上游请求、减少等待、重启后仍能直接切换模型。对自托管单机工具来说，这是明显的体验改进。</p>
+<h3 id="34-方案对比">3.4 方案对比</h3>
+<table>
+<thead>
+<tr>
+<th>方案</th>
+<th>做法</th>
+<th>优点</th>
+<th>缺点</th>
+<th>适用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A. 前端 localStorage 缓存</td>
+<td>浏览器按渠道存模型列表和时间戳</td>
+<td>改动最小，不需要后端</td>
+<td>只在同一浏览器有效；换浏览器或清缓存就丢；服务端和其他客户端拿不到；过期策略难统一</td>
+<td>快速止血</td>
+</tr>
+<tr>
+<td>B. 服务端 SQLite 缓存 + TTL + 手动刷新 + 失败回退</td>
+<td>新建缓存表，接口优先返回缓存；超过 TTL 再拉上游；手动刷新强制更新；上游失败返回旧缓存并提示</td>
+<td>跨浏览器、跨重启；可统一 TTL；失败可用；可审计拉取时间</td>
+<td>需要新表、迁移和接口参数；要处理渠道编辑后的失效</td>
+<td>推荐</td>
+</tr>
+<tr>
+<td>C. 后台定时预拉取</td>
+<td>定时刷新所有渠道模型</td>
+<td>用户永远看到最新列表</td>
+<td>定时请求上游，渠道多时浪费；渠道停用或 Key 失效会产生无用错误；复杂度高</td>
+<td>不推荐，除非渠道很多且模型经常变</td>
+</tr>
+</tbody>
+</table>
+<p>推荐 B。TTL 可以先设 24 小时，模型清单变化不频繁；手动刷新始终可用。缓存键要包含渠道标识、协议和 Base URL 的指纹，渠道编辑 Base URL 或协议后自动失效。Key 变更也应失效，但不要把 Key 明文写进缓存键，用哈希。</p>
+<p>接口建议：</p>
+<ul>
+<li><code>GET /api/relays/{name}/models</code>：默认返回缓存；没有缓存或已过期时拉上游；返回 <code>models</code>、<code>cached_at</code>、<code>stale</code>、<code>source</code>。</li>
+<li><code>GET /api/relays/{name}/models?refresh=1</code>：强制拉上游并更新缓存。</li>
+<li>上游失败且存在旧缓存时，返回 200 + <code>stale=true</code> + 提示，不直接 502；没有缓存时保持现在的 502 行为。</li>
+<li>渠道删除时清理缓存；渠道更新后按指纹失效。</li>
+</ul>
+<h3 id="35-风险">3.5 风险</h3>
+<table>
+<thead>
+<tr>
+<th>风险</th>
+<th>影响</th>
+<th>应对</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>缓存过期导致看不到新模型</td>
+<td>用户以为渠道没有新模型</td>
+<td>显示“缓存于某时间”；提供手动刷新；TTL 不宜过长</td>
+</tr>
+<tr>
+<td>渠道配置变更后仍用旧列表</td>
+<td>选到已不存在的模型</td>
+<td>缓存键包含 Base URL/协议指纹；编辑后失效</td>
+</tr>
+<tr>
+<td>上游失败时返回旧数据</td>
+<td>用户误以为列表是最新的</td>
+<td>明确显示 stale 标记和时间；不要静默</td>
+</tr>
+<tr>
+<td>数据库迁移</td>
+<td>旧库升级失败</td>
+<td>使用 <code>CREATE TABLE IF NOT EXISTS</code>；与现有迁移风格一致（<code>monitor.py:647-787</code>）</td>
+</tr>
+<tr>
+<td>多实例同时写缓存</td>
+<td>少量重复请求</td>
+<td>本地单机场景可接受；必要时用短事务和唯一键</td>
+</tr>
+</tbody>
+</table>
+<h3 id="36-验收标准">3.6 验收标准</h3>
+<ol>
+<li>第一次拉取后，重启服务并刷新页面，模型下拉框直接显示缓存列表，不触发新的上游 <code>/models</code> 请求；服务日志能看到缓存命中。</li>
+<li>超过 TTL 后，首次打开会重新拉取；拉取失败时返回旧缓存并显示“缓存于某时间”，页面不阻塞。</li>
+<li>点击“刷新”强制拉取，时间戳更新；成功后下拉框使用新列表。</li>
+<li>修改渠道 Base URL、协议或 Key 后，旧缓存失效，下一次请求重新拉取。</li>
+<li>当前模型不在新列表中时，下拉框仍保留当前模型并给出提示，不把配置改成空。</li>
+<li>删除渠道后缓存被清理；新增渠道没有缓存时正常拉取。</li>
+<li>单元测试覆盖缓存命中、TTL 过期、强制刷新、上游失败回退和渠道变更失效。</li>
+</ol>
+<h3 id="37-优先级工作量与归属">3.7 优先级、工作量与归属</h3>
+<ul>
+<li>优先级：P1。</li>
+<li>工作量：S。一个缓存表、一个接口参数、前端缓存标识和失效处理。</li>
+<li>归属：后端负责缓存表、TTL、接口和失效；前端负责缓存时间/来源提示和刷新按钮；测试覆盖缓存与失败回退。</li>
+</ul>
+<hr />
+<h2 id="四需求三同一渠道-svg-并发生成">四、需求三：同一渠道 SVG 并发生成</h2>
+<h3 id="41-现状与证据">4.1 现状与证据</h3>
+<p>限制确实存在，而且是硬限制：</p>
+<ul>
+<li>数据库部分唯一索引：同一 <code>relay</code> 在 <code>queued/generating</code> 状态只能有一行（<code>monitor.py:724-750</code>）。</li>
+<li>插入冲突时返回 <code>None</code>（<code>server.py:571-590</code>），启动任务时跳过并返回“已有任务进行中，未重复提交”（<code>server.py:624-648</code>）。</li>
+<li>测试固定了这个行为（<code>tests/test_svg_queue.py:15-38</code>）。</li>
+</ul>
+<p>但即使拆掉这个索引，也不会自动得到健康的并发：</p>
+<ul>
+<li>全局线程池只有 3 个 worker（<code>server.py:51</code>、<code>server.py:252</code>）。所有渠道共用，单条任务从生成到 AI 评分都占一个 worker（<code>server.py:445-532</code>）。如果同渠道并发请求变多，只是把任务堆到线程池队列里，前端看到的“并发”可能只是排队。</li>
+<li>运行状态是单轮次的：<code>SVG_STATE</code> 只有一组 <code>total/completed/failed/current_id</code>（<code>server.py:241-249</code>），前端显示“当前轮次：已完成 X/Y”（<code>static/index.html:1220</code>）。多批次并发时，这个口径会混乱。</li>
+<li>前端表格已经按记录展示，多条生成中记录可以同时存在，每条有自己的 iframe 和计时器（<code>static/index.html:1209-1333</code>）。展示层不是主要障碍。</li>
+</ul>
+<h3 id="42-真实问题">4.2 真实问题</h3>
+<p>用户希望同一渠道在生成中还能再发一个请求，因为上游渠道本身支持并发。当前限制的初衷是避免重复点击造成重复扣费（<code>monitor.py:724</code> 的注释），但它把“防重复”做成了“禁止并发”，把正常的并发需求也挡住了。</p>
+<p>真正要解决的是三件事：</p>
+<ol>
+<li>允许同一渠道有多个有意发起的生成任务；</li>
+<li>仍然防止误触和重复提交；</li>
+<li>不让并发把上游打挂，也不让全局线程池被一个渠道占满。</li>
+</ol>
+<h3 id="43-是否值得做">4.3 是否值得做</h3>
+<p>值得做，优先级 P1。它是明确的体验限制，改动集中在服务端任务入口和状态管理。但不能简单删除索引：需要补上每渠道并发上限、全局上限、排队和退避，否则会把“限制”变成“风险”。</p>
+<h3 id="44-方案对比">4.4 方案对比</h3>
+<table>
+<thead>
+<tr>
+<th>方案</th>
+<th>做法</th>
+<th>优点</th>
+<th>缺点</th>
+<th>适用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A. 直接移除唯一索引，无限并发</td>
+<td>允许同渠道任意数量任务</td>
+<td>改动最少，立刻满足“能再发一个”</td>
+<td>容易重复扣费；上游限流/封禁风险；3 个全局 worker 会被占满；状态和队列不可控</td>
+<td>不推荐</td>
+</tr>
+<tr>
+<td>B. 每渠道并发上限 + 全局上限 + 队列 + 去重窗口</td>
+<td>默认每渠道最多 2 个活动任务，全局最多 N 个；超过上限进入排队；10 秒内相同渠道+模型的手动请求去重</td>
+<td>满足并发需求，又能保护上游和成本；状态可解释</td>
+<td>需要迁移索引、增加准入控制和调度；测试要改</td>
+<td>推荐</td>
+</tr>
+<tr>
+<td>C. 保持单飞，第二次请求排队</td>
+<td>不真正并发，只把第二次请求排到当前任务之后</td>
+<td>改动较小，风险低</td>
+<td>用户要的“同时生成”没有实现；长任务会把后续请求压很久</td>
+<td>保守退路</td>
+</tr>
+<tr>
+<td>D. 同渠道不同模型并行，同模型仍单飞</td>
+<td>按渠道+模型做并发维度</td>
+<td>能覆盖“换模型对比”的常见场景；重复扣费风险较低</td>
+<td>同模型并发仍被挡住；用户明确说的是同一渠道并发，不一定换模型</td>
+<td>可作为 B 的简化版</td>
+</tr>
+</tbody>
+</table>
+<p>推荐 B。默认值建议每渠道 2、全局 6，并做成设置项，允许用户按上游能力调整。这样既能并发，又有明确的上限。</p>
+<h3 id="45-实现要点">4.5 实现要点</h3>
+<ul>
+<li>迁移：删除 <code>ux_svg_generations_active_relay</code> 部分唯一索引，改为普通索引 <code>(relay, status)</code>；迁移脚本要兼容已有数据库，不能要求用户清库。</li>
+<li>准入控制：在 <code>SVG_LOCK</code> 或一个短事务里统计该渠道活动任务数、全局活动任务数，超过上限就插入 <code>queued</code> 或返回明确提示。不能只靠数据库唯一索引。</li>
+<li>队列调度：当前 <code>_svg_generation_worker</code> 直接把任务提交给线程池（<code>server.py:535-568</code>）。需要有一个调度器在任务完成时从 <code>queued</code> 里补位，或者在每次轮询/完成回调里触发补位。否则“排队中”的记录永远不会开始。</li>
+<li>去重：手动请求在 10 秒内、同渠道同模型、同触发方式，视为重复点击，返回“已忽略重复提交”。定时任务与手动任务不去重，但受并发上限约束。</li>
+<li>状态：<code>SVG_STATE</code> 从“单轮次计数”改为“当前活动任务数和每渠道活动数”，或者直接每次从 <code>svg_generations</code> 聚合，内存只做缓存。数据库是事实来源，重启后不会出现计数漂移。</li>
+<li>重试退避：当前失败后立即重试一次（<code>server.py:463-473</code>），并发的重试会放大上游压力。建议加短退避（例如 2 秒、5 秒），并保留“只重试一次”的上限。</li>
+<li>评分：如果 AI 评分继续占用同一个 worker，生成并发的实际吞吐会被评分拖慢。可以考虑给评分单独的小线程池，或把评分改成任务完成后的异步步骤；这会增加复杂度，建议作为 B 的后续优化，不在第一版强行做。</li>
+<li>定时任务：<code>scheduler_loop</code> 每 30 分钟检查一次（<code>server.py:831-867</code>）。已有活动任务时，定时任务应按上限跳过或排队，不能绕过准入控制。</li>
+</ul>
+<h3 id="46-前端如何同时展示多个生成中任务">4.6 前端如何同时展示多个生成中任务</h3>
+<p>现有表格已经按记录渲染，基础能力具备。需要补的是“多任务语义”：</p>
+<ul>
+<li>状态栏不要只说“当前轮次 X/Y”，改成“运行中 N 个任务，其中渠道 A 2 个、渠道 B 1 个；排队 M 个”。</li>
+<li>每条排队记录显示排队位置或“等待渠道空闲”；每条生成中记录保留独立计时器和独立 iframe。</li>
+<li>轮询时不要重建未变化的行。现有代码用 <code>signature</code> 比较，未变化直接返回（<code>static/index.html:1255-1258</code>），这能避免 iframe 被重置，应保留。</li>
+<li>如果同一渠道有多条记录，建议在渠道列显示一个小计，例如“A站 · 2 个进行中”，避免用户以为只有一条。</li>
+<li>任务完成后按完成时间排序，或提供“按渠道分组/按时间排序”的切换；第一版可以不分组，保持简单。</li>
+</ul>
+<h3 id="47-风险">4.7 风险</h3>
+<table>
+<thead>
+<tr>
+<th>风险</th>
+<th>影响</th>
+<th>应对</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>重复扣费</td>
+<td>用户连点或定时任务叠加，产生额外 API 费用</td>
+<td>10 秒去重窗口；每渠道上限；任务列表显示活动数量；手动任务优先但不无限</td>
+</tr>
+<tr>
+<td>上游限流或封禁</td>
+<td>并发过高导致 429 或临时封禁</td>
+<td>每渠道上限默认 2；全局上限；429 退避；保留失败日志</td>
+</tr>
+<tr>
+<td>线程池饥饿</td>
+<td>一个渠道占满 worker，其他渠道等待</td>
+<td>全局上限和公平队列；考虑评分独立池；监控队列长度</td>
+</tr>
+<tr>
+<td>状态漂移</td>
+<td>内存计数与数据库不一致</td>
+<td>以数据库为事实来源；每次轮询聚合；重启后从 <code>queued</code> 恢复</td>
+</tr>
+<tr>
+<td>数据库写冲突</td>
+<td>并发更新 <code>svg_generations</code> 出现锁等待</td>
+<td>短事务；避免在长任务期间持有事务；沿用现有每次更新即提交的模式（<code>server.py:261-274</code>）</td>
+</tr>
+<tr>
+<td>迁移失败</td>
+<td>旧库有重复活动记录或索引不一致</td>
+<td>迁移前清理重复活动记录；保留回滚方案；测试覆盖旧库升级</td>
+</tr>
+<tr>
+<td>前端误以为失败</td>
+<td>排队时间长，用户重复点击</td>
+<td>明确显示“排队中”和预计位置；按钮在提交后短暂禁用；不要静默吞掉请求</td>
+</tr>
+</tbody>
+</table>
+<h3 id="48-验收标准">4.8 验收标准</h3>
+<ol>
+<li>同一渠道在 5 秒内连续发起两个手动生成请求，两个请求都被接受；数据库中有两条活动记录；前端同时显示两条“排队中/生成中”记录。</li>
+<li>该渠道活动任务数不超过配置上限（默认 2）；第三个请求进入排队或返回明确的“已达并发上限”提示，不能抛出数据库唯一约束错误。</li>
+<li>全局活动任务数不超过配置上限（默认 6）；超过时排队，不无限创建线程。</li>
+<li>两个任务完成后，各自的 SVG、分数、耗时和失败日志独立保存，互不覆盖。</li>
+<li>定时任务与手动任务同时发生时，不会突破每渠道上限；定时任务不会因为手动任务而永久跳过，下一轮仍能正常调度。</li>
+<li>上游 429 或临时错误时，任务按退避策略重试一次；失败任务不影响同渠道其他任务。</li>
+<li>服务重启后，<code>queued</code> 任务能恢复；<code>generating</code> 任务标记为中断，提示清楚。</li>
+<li>旧数据库升级后索引迁移成功，原有单任务行为仍然可用。</li>
+<li>更新 <code>tests/test_svg_queue.py</code>：原来的“第二次插入返回 None”改为“在并发上限内允许，超过上限才拒绝/排队”；新增并发准入和排队补位测试。</li>
+<li>前端浏览器检查：两条生成中记录同时存在时，轮询不会重置 iframe，计时器连续，状态栏计数正确。</li>
+</ol>
+<h3 id="49-优先级工作量与归属">4.9 优先级、工作量与归属</h3>
+<ul>
+<li>优先级：P1。用户明确提出的限制，且改动边界清楚。</li>
+<li>工作量：M。涉及索引迁移、准入控制、队列补位、状态口径、前端展示和测试。</li>
+<li>归属：后端负责迁移、准入、队列、状态和重试；前端负责多任务展示和状态栏；测试负责并发、迁移和重启恢复；协议角色负责确认 429/退避与上游并发能力；运维负责线程/连接资源和上游限流观察。</li>
+</ul>
+<hr />
+<h2 id="五其他体验优化建议">五、其他体验优化建议</h2>
+<table>
+<thead>
+<tr>
+<th>建议</th>
+<th>现状与证据</th>
+<th>判断</th>
+<th>优先级</th>
+<th>工作量</th>
+<th>角色</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>逐题结果可追溯</td>
+<td>只有聚合分（<code>server.py:742-798</code>）；原始响应临时文件会被覆盖（<code>monitor.py:475-483</code>）</td>
+<td>与需求 1 合并做。没有逐题证据，标注和判分修正都不可靠</td>
+<td>P0</td>
+<td>含在需求 1</td>
+<td>后端、前端</td>
+</tr>
+<tr>
+<td>日报同时导出 HTML 与 Markdown</td>
+<td>只有 <code>render_html</code>（<code>monitor.py:1096-1202</code>）；只写 <code>.html</code>（<code>monitor.py:1337-1338</code>）；接口只返回 HTML（<code>server.py:1563-1569</code>）</td>
+<td>值得做，符合既有偏好。建议抽出统一报表上下文，再分别渲染 HTML 和 Markdown，避免两套口径</td>
+<td>P1</td>
+<td>S</td>
+<td>后端、前端</td>
+</tr>
+<tr>
+<td>页面更紧凑、少留白</td>
+<td>本轮未做视觉走查，无法给出具体行号结论</td>
+<td>可以做，但先由前端走查表格行高、卡片间距和移动端换行；不建议为此增加“紧凑模式”开关</td>
+<td>P2</td>
+<td>S</td>
+<td>前端</td>
+</tr>
+<tr>
+<td>评测任务重启恢复</td>
+<td><code>RUN_STATE</code> 只在内存（<code>server.py:47</code>）；启动只恢复 SVG（<code>server.py:1588-1601</code>）</td>
+<td>值得做。建议持久化任务和站点状态，启动时把 <code>running</code> 标为中断，允许续跑未完成站点；不要自动重跑，避免重复扣费</td>
+<td>P2</td>
+<td>M</td>
+<td>后端、测试</td>
+</tr>
+<tr>
+<td>异常主动通知</td>
+<td>全仓没有 webhook/SMTP/站内通知实现</td>
+<td>可以做，但先定义事件和降噪：新增掺水、恢复、连续评测异常、任务失败、日报生成。用 webhook 比邮件简单；同一事件设置冷却时间</td>
+<td>P2</td>
+<td>M</td>
+<td>后端、运维</td>
+</tr>
+<tr>
+<td>基线抗噪</td>
+<td>当前基线是最近 N 天日均分的简单平均（<code>monitor.py:937-959</code>、<code>monitor.py:981</code>）</td>
+<td>可作为标注之外的补充：用中位数或截尾平均，降低单日异常的影响；但它不能替代人工标注，因为无法区分错判原因</td>
+<td>P2</td>
+<td>S</td>
+<td>后端、测试</td>
+</tr>
+</tbody>
+</table>
+<p>Markdown 日报的实现建议：把 <code>render_html</code> 里的数据准备部分抽出来，形成一份与格式无关的报表上下文（站点、分数、基线、差值、状态、事件、近 7 天走势、口径说明），然后写两个渲染函数。这样 HTML 和 Markdown 的结论一致，不会出现“网页上是这个数、导出文件是另一个数”。文件可以放在 <code>reports/{date}.md</code>，接口增加 <code>/api/report/{date}.md</code>，前端提供“下载 Markdown”按钮。现有 HTML 日报的 Lucide 图标在 Markdown 里不需要保留，用文字状态即可。</p>
+<hr />
+<h2 id="六实施顺序">六、实施顺序</h2>
+<p>建议按依赖关系推进，不按需求编号平均分配：</p>
+<ol>
+<li>先做逐题快照和正式/测试数据口径。这是需求 1 的地基，也是后续所有标注和追溯的前提。</li>
+<li>再做运行级一键标注、题级标注、原因分类和基线过滤。先把“测试数据不计入”和“本地判分错误可排除”跑通。</li>
+<li>同步做 Markdown 日报。它依赖报表上下文，和标注徽标可以一起改。</li>
+<li>做模型列表缓存。独立性强，可以并行。</li>
+<li>做同渠道并发生成。需要数据库迁移和并发测试，放在标注之后，避免同时改两条链路。</li>
+<li>最后做训练集/校准集导出、基线抗噪、重启恢复和异常通知。</li>
+</ol>
+<p>这个顺序的理由是：需求 1 会改 <code>runs</code> 相关的读取口径，需求 3 会改 <code>svg_generations</code> 的写入和状态；两条链路分开做，回归范围更清楚。</p>
+<hr />
+<h2 id="七需要评审确认的决策">七、需要评审确认的决策</h2>
+<ol>
+<li>上游站点原因是否允许影响基线。建议不允许，只记录质疑，避免人工标注掩盖真实降智。</li>
+<li>历史日报是否允许重算。建议保留原快照，重算生成修订版，不静默改写。</li>
+<li>“训练集”的目标是规则回归还是模型微调。建议先做校准集/回归集；模型微调等有明确判分模型后再评估。</li>
+<li>同渠道并发上限默认 2 是否合适。建议可配置，默认 2，全局 6。</li>
+<li>模型缓存 TTL 是否接受 24 小时。建议可配置，默认 24 小时，手动刷新始终可用。</li>
+<li>标注人身份是否接受“本地自述操作人”。当前没有登录体系；如果团队需要多人协作和追责，需要另立权限需求。</li>
+</ol>
+<hr />
+<h2 id="八关键证据索引">八、关键证据索引</h2>
+<table>
+<thead>
+<tr>
+<th>结论</th>
+<th>证据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>逐题结果不落库，只保留聚合分</td>
+<td><code>monitor.py:548-607</code>、<code>monitor.py:678-692</code></td>
+</tr>
+<tr>
+<td>原始响应文件每次评测覆盖</td>
+<td><code>monitor.py:475-483</code>、<code>monitor.py:1276-1288</code></td>
+</tr>
+<tr>
+<td>基线不过滤错判或测试数据</td>
+<td><code>monitor.py:790-833</code>、<code>monitor.py:937-959</code>、<code>monitor.py:962-984</code></td>
+</tr>
+<tr>
+<td>日报只有 HTML</td>
+<td><code>monitor.py:1096-1202</code>、<code>monitor.py:1337-1338</code>、<code>server.py:1563-1569</code></td>
+</tr>
+<tr>
+<td>模型清单每次实时拉取</td>
+<td><code>server.py:894-930</code>、<code>server.py:1002-1011</code></td>
+</tr>
+<tr>
+<td>前端模型缓存只在内存</td>
+<td><code>static/index.html:834</code>、<code>static/index.html:1153-1167</code></td>
+</tr>
+<tr>
+<td>同渠道单飞由数据库索引保证</td>
+<td><code>monitor.py:724-750</code>、<code>server.py:571-590</code>、<code>server.py:624-648</code></td>
+</tr>
+<tr>
+<td>全局 SVG 线程池只有 3 个 worker</td>
+<td><code>server.py:51</code>、<code>server.py:252</code></td>
+</tr>
+<tr>
+<td>前端已能按记录展示多条生成任务</td>
+<td><code>static/index.html:1209-1333</code></td>
+</tr>
+<tr>
+<td>评测运行状态只在内存</td>
+<td><code>server.py:47</code>、<code>server.py:801-828</code>、<code>server.py:1588-1601</code></td>
+</tr>
+<tr>
+<td>没有本地模型或训练链路</td>
+<td>全仓检索无 <code>torch</code>/<code>transformers</code>/<code>onnx</code>/<code>model_path</code>；<code>relay_monitor/datasets.py:148</code> 仅为数据集分片参数</td>
+</tr>
+<tr>
+<td>没有异常通知实现</td>
+<td>全仓检索无 webhook/SMTP/notify；<code>relay_monitor/stream_transport.py:3</code> 仅用于解析 HTTP 头</td>
+</tr>
+</tbody>
+</table>
+      <div class="doc-foot">本文档与同名 Markdown 文件内容一致。评审通过前不进入实现；涉及运行产物的改动应在独立分支和独立数据副本上验证。</div>
+    </div>
+  </main>
+</div>
+<script>
+document.querySelectorAll('td').forEach(function (td) {
+  var text = (td.textContent || '').trim();
+  var match = text.match(/^P([012])/);
+  if (match) { td.classList.add('p' + match[1]); }
+});
+if ('IntersectionObserver' in window) {
+  var links = Array.prototype.slice.call(document.querySelectorAll('.sidebar nav a'));
+  var map = {};
+  links.forEach(function (link) {
+    var id = decodeURIComponent(link.getAttribute('href').slice(1));
+    var el = document.getElementById(id);
+    if (el) { map[id] = link; }
+  });
+  var observer = new IntersectionObserver(function (entries) {
+    entries.forEach(function (entry) {
+      if (!entry.isIntersecting) return;
+      links.forEach(function (link) { link.style.background = ''; link.style.color = ''; });
+      var active = map[entry.target.id];
+      if (active) { active.style.background = 'rgba(255,255,255,.12)'; active.style.color = '#ffffff'; }
+    });
+  }, { rootMargin: '-10% 0px -75% 0px', threshold: 0 });
+  Object.keys(map).forEach(function (id) { observer.observe(document.getElementById(id)); });
+}
+</script>
+</body>
+</html>
