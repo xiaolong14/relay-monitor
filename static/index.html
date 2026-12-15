@@ -907,7 +907,6 @@ let lastSvgAlertSoundAt = 0;
 let svgScoreAlertTargetId = null;  // 顶部提示当前对应的生成记录 id
 const svgAlertScores = new Map();   // 记录 id -> 最近一次已知分数（未评分为 null）
 const svgAlertBatches = new Map();  // 批次键 -> 首次提示时间，同批只响一次
-const SVG_AUDIO_GUIDE_KEY = 'relay-monitor-svg-alert-guide-dismissed';
 const SVG_ALERT_SOUND_COOLDOWN_MS = 8000;
 
 /** 展开/收起某站的每次评测明细 */
@@ -1205,19 +1204,17 @@ function applySvgAlertConfig(source = {}){
   }
   if(!svgAlertConfig.enabled){
     stopSvgAlertSound();
-    hideSvgAudioGuide(false);
+    hideSvgAudioGuide();
   }else{
     maybeShowSvgAudioGuide();
   }
 }
 
-/** 首次进入且声音尚未解锁时给一次轻量引导，不弹窗打断操作。 */
+/** 声音未解锁时始终展示入口；刷新后不会因为旧的忽略标记而消失。 */
 function maybeShowSvgAudioGuide(){
   const guide = $('svgAudioGuide');
   if(!guide) return;
-  let dismissed = false;
-  try { dismissed = localStorage.getItem(SVG_AUDIO_GUIDE_KEY) === '1'; } catch(e){}
-  if(!svgAlertConfig.enabled || svgAudioUnlocked || dismissed){
+  if(!svgAlertConfig.enabled || svgAudioUnlocked){
     guide.classList.add('hidden');
     return;
   }
@@ -1225,13 +1222,9 @@ function maybeShowSvgAudioGuide(){
   refreshIcons();
 }
 
-/** 关闭声音引导；persist=true 表示用户主动忽略，下次进入不再提示。 */
-function hideSvgAudioGuide(persist = false){
-  const guide = $('svgAudioGuide');
-  if(guide) guide.classList.add('hidden');
-  if(persist){
-    try { localStorage.setItem(SVG_AUDIO_GUIDE_KEY, '1'); } catch(e){}
-  }
+/** 当前会话内隐藏引导；刷新后若仍未解锁会重新出现。 */
+function hideSvgAudioGuide(){
+  $('svgAudioGuide')?.classList.add('hidden');
 }
 
 /** 懒创建 AudioContext；浏览器不支持时返回 null。 */
@@ -1257,7 +1250,7 @@ async function unlockSvgAlertAudio(){
     console.warn('[SVG告警] 音频上下文恢复失败', e);
   }
   svgAudioUnlocked = ctx.state === 'running';
-  if(svgAudioUnlocked) hideSvgAudioGuide(true);
+  if(svgAudioUnlocked) hideSvgAudioGuide();
   return svgAudioUnlocked;
 }
 
@@ -1451,8 +1444,8 @@ function initSvgAlertAudio(){
     toast(ok ? '声音已开启' : '当前浏览器不允许播放声音');
   });
   $('svgAudioDismiss')?.addEventListener('click', () => {
-    hideSvgAudioGuide(true);
-    toast('已关闭声音引导，可在设置页随时开启');
+    hideSvgAudioGuide();
+    toast('已隐藏声音引导；刷新后仍可再次开启');
   });
   $('svgScoreAlert')?.addEventListener('click', event => {
     if(event.target.closest('button')) return;
