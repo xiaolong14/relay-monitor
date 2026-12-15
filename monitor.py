@@ -651,6 +651,13 @@ def init_db():
     con.execute(
         "CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT)"
     )
+    # 渠道可用模型清单缓存：重启后先用缓存渲染，后台再刷新，避免每次启动都撞上游限流。
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS relay_models_cache(
+               relay TEXT PRIMARY KEY,
+               models TEXT NOT NULL,
+               fetched_at TEXT NOT NULL)"""
+    )
     init_relay_schema(con)
     con.execute(
         """CREATE TABLE IF NOT EXISTS questions(
@@ -721,32 +728,17 @@ def init_db():
         if column not in svg_cols:
             con.execute(ddl)
             print(f"[svg] 数据迁移：已为生成记录补充 {column} 列")
-    # 同一渠道同一时间只允许一条活动任务，避免重复请求造成重复扣费。
-    # 先收敛旧版本可能写入的重复活动记录，再建立 SQLite 部分唯一索引。
-    duplicates = con.execute(
-        """SELECT id FROM svg_generations
-           WHERE status IN ('queued','generating')
-             AND id NOT IN (
-                 SELECT MAX(id) FROM svg_generations
-                 WHERE status IN ('queued','generating') GROUP BY relay
-             )"""
-    ).fetchall()
-    if duplicates:
-        duplicate_ids = [row[0] for row in duplicates]
-        placeholders = ",".join("?" for _ in duplicate_ids)
-        con.execute(
-            f"""UPDATE svg_generations
-                SET status='failed',
-                    error_detail='发现重复的活动任务，已停止旧任务',
-                    completed_at=COALESCE(completed_at, datetime('now','localtime'))
-                WHERE id IN ({placeholders})""",
-            duplicate_ids,
-        )
-        print(f"[svg] 数据迁移：已关闭 {len(duplicate_ids)} 条重复活动任务")
+    # 同一渠道现在允许并行多个任务，旧的“每渠道只能有一个活动任务”唯一索引必须移除；
+    # 排队与并发上限由服务端调度器控制，迁移过程不改写任何历史记录。
+    old_index = con.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='index' AND name='ux_svg_generations_active_relay'"
+    ).fetchone()
+    if old_index:
+        con.execute("DROP INDEX ux_svg_generations_active_relay")
+        print("[svg] 数据迁移：已移除单渠道唯一活动任务索引，改由调度器控制并发与排队")
     con.execute(
-        """CREATE UNIQUE INDEX IF NOT EXISTS ux_svg_generations_active_relay
-           ON svg_generations(relay)
-           WHERE status IN ('queued','generating')"""
+        """CREATE INDEX IF NOT EXISTS ix_svg_generations_relay_status
+           ON svg_generations(relay, status)"""
     )
     # 旧表迁移：无 run_id 列（旧主键 date+relay，一天只存一次）→ 重建为多次记录表
     cols = [r[1] for r in con.execute("PRAGMA table_info(runs)")]
