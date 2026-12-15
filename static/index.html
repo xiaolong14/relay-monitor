@@ -570,7 +570,8 @@ dialog .form2 .row{gap:6px}
     <div class="page-tools">
       <label class="inline-label"><i data-lucide="calendar"></i>日期</label>
       <select id="daySel" style="width:158px" onchange="loadDay()"></select>
-      <button class="btn btn-sm" onclick="openReport()"><i data-lucide="file-text"></i>日报</button>
+      <button class="btn btn-sm" id="btnReportHtml" onclick="openReport('html')"><i data-lucide="file-text"></i>HTML 日报</button>
+      <button class="btn btn-sm" id="btnReportMd" onclick="openReport('markdown')"><i data-lucide="file-down"></i>Markdown 日报</button>
       <span class="muted" id="runState"></span>
       <span id="runCtl" class="hidden" style="display:inline-flex;gap:6px">
         <button class="btn btn-sm" id="btnPause" onclick="pauseRun()"><i data-lucide="pause"></i>暂停</button>
@@ -594,6 +595,13 @@ dialog .form2 .row{gap:6px}
   <div class="card">
     <div class="section-head"><div><h2><i data-lucide="table-2"></i>各站质量详情</h2><p class="muted">当日多次测试按有效题数加权汇总，展开可查看模型快照。</p></div></div>
     <div class="table-wrap"><table id="dayTable"></table></div>
+  </div>
+  <div class="card" id="taskCard">
+    <div class="section-head">
+      <div><h2><i data-lucide="history"></i>评测任务记录</h2><p class="muted">服务重启会中断未完成的任务并标记为「已中断」，可在此一键重跑。</p></div>
+      <button class="btn btn-sm" onclick="loadEvalTasks()"><i data-lucide="refresh-cw"></i>刷新</button>
+    </div>
+    <div class="table-wrap"><table id="evalTaskTable"></table></div>
   </div>
 </section>
 
@@ -742,6 +750,18 @@ dialog .form2 .row{gap:6px}
         <button class="btn btn-sm" type="button" onclick="addSvgWindow()"><i data-lucide="plus"></i>添加时间段</button>
         <p class="muted" style="margin:8px 0 0">开启后仅在监控时间段内按间隔自动调用启用渠道生成动画；结束时间早于开始时间表示跨零点（如 20:00-00:00）。手动生成不受时段限制。</p>
       </div>
+      <div class="card">
+        <h2><i data-lucide="webhook"></i>异常通知（Webhook）</h2>
+        <label style="margin:0"><input type="checkbox" id="s_webhook_enabled" style="width:auto"> 启用关键状态推送（默认关闭）</label>
+        <label for="s_webhook_url" style="margin-top:8px">Webhook 地址</label>
+        <input id="s_webhook_url" placeholder="https://example.com/relay-hook" autocomplete="off">
+        <p class="muted" style="margin:6px 0 0">只在站点状态切换为「新增疑似掺水 / 已恢复」时推送；同一站点同一状态每天最多一次；推送失败只记录原因，不影响评测与日报。</p>
+        <div class="section-head" style="margin:12px 0 6px">
+          <div><b>最近推送记录</b></div>
+          <button class="btn btn-sm" type="button" onclick="loadNotifications()"><i data-lucide="refresh-cw"></i>刷新</button>
+        </div>
+        <div class="table-wrap"><table id="notifyTable"></table></div>
+      </div>
     </div>
     <div class="card">
       <h2><i data-lucide="sliders-horizontal"></i>判定参数</h2>
@@ -867,6 +887,7 @@ dialog .form2 .row{gap:6px}
   <div class="svg-preview-large-wrap">
     <iframe id="svgPreviewFrame" class="svg-preview-large" title="放大的鹈鹕骑车 SVG 动画" sandbox></iframe>
   </div>
+  <p class="svg-preview-dialog-note" id="svgPreviewComment" hidden></p>
   <p class="svg-preview-dialog-note">点击外侧区域或按 Esc 缩小返回表格</p>
 </dialog>
 
@@ -888,7 +909,6 @@ dialog .form2 .row{gap:6px}
 
 <div id="toast"></div>
 
-  <p class="svg-preview-dialog-note" id="svgPreviewComment" hidden></p>
 <script>
 /* ---------------- 通用 ---------------- */
 const $ = id => document.getElementById(id);
@@ -988,6 +1008,8 @@ async function loadDay(){
   const date = $('daySel').value;
   if(!date) return;
   const d = await api('/api/day/'+date);
+  // 记录该日期可用的日报格式，历史日报可能只有 HTML。
+  latestReportFormats = d.reports || {html:true, markdown:true};
   // 推荐卡
   const box = $('recoBox');
   if(d.best){ box.classList.remove('hidden','reco-alert'); box.style.borderColor = ''; box.style.background = '';
@@ -1121,6 +1143,7 @@ async function initDash(){
     ? days.map(d=>`<option>${d}</option>`).join('')
     : `<option value="">（暂无数据）</option>`;
   loadDay();
+  loadEvalTasks();
   // 恢复运行中状态显示
   const st = await api('/api/run/status');
   if(st.running) watchRun();
@@ -1877,10 +1900,98 @@ $('svgAnnotateDlg').addEventListener('click', event => {
 // 生成中记录的耗时由独立计时器每秒刷新，不受 2 秒轮询间隔影响。
 setInterval(updateSvgElapsed, 1000);
 
-/** 新窗口打开当日 HTML 日报 */
-function openReport(){
+/** 打开/下载当日日报：HTML 新窗口查看，Markdown 直接下载 */
+let latestReportFormats = {html:true, markdown:true};
+function openReport(format='html'){
   const d = $('daySel').value; if(!d) return toast('该日期没有日报');
-  window.open('/api/report/'+d, '_blank');
+  if(format === 'markdown'){
+    if(latestReportFormats.markdown === false){
+      return toast('该日期只有 HTML 日报（历史日报没有 Markdown 版本）');
+    }
+    window.location.href = `/api/report/${encodeURIComponent(d)}?format=markdown`;
+    return;
+  }
+  if(latestReportFormats.html === false) return toast('该日期没有 HTML 日报');
+  window.open('/api/report/'+encodeURIComponent(d), '_blank');
+}
+
+/* ---------------- 评测任务记录 ---------------- */
+/** 任务状态文案与配色，与 SVG 表格复用同一套视觉语言。 */
+function evalTaskStatusMeta(status){
+  return {
+    queued:['排队中','clock','queued'],
+    running:['进行中','loader-circle','running'],
+    completed:['已完成','circle-check','completed'],
+    interrupted:['已中断','unplug','failed'],
+    failed:['执行失败','circle-alert','failed'],
+    stopped:['已停止','square','queued'],
+  }[status] || ['未知','circle-question','failed'];
+}
+
+/** 加载评测任务记录；服务重启后被打断的任务显示为「已中断」并可重跑。 */
+async function loadEvalTasks(){
+  try{
+    const data = await api('/api/run/tasks?limit=20');
+    const items = data.items || [];
+    let html = `<tr><th>任务</th><th>触发方式</th><th>站点范围</th><th>状态</th><th>请求时间</th><th>结束时间</th><th>说明</th><th>操作</th></tr>`;
+    if(!items.length) html += `<tr><td colspan="8" class="muted">暂无评测任务记录</td></tr>`;
+    items.forEach(task => {
+      const [label, icon, css] = evalTaskStatusMeta(task.status);
+      const triggerLabel = {manual:'手动触发', scheduled:'定时任务', rerun:'重跑'}[task.trigger] || task.trigger;
+      const scope = task.relays && task.relays.length
+        ? `${task.relays.length} 个指定站点`
+        : '全部启用站点';
+      const note = task.summary || task.note || '—';
+      const rerun = task.can_rerun
+        ? `<button class="btn btn-sm" onclick="rerunTask(${task.id})"><i data-lucide="rotate-ccw"></i>重跑</button>`
+        : `<span class="muted">—</span>`;
+      html += `<tr><td>#${task.id}</td><td>${escapeHtml(triggerLabel)}</td><td>${escapeHtml(scope)}</td>
+        <td><span class="svg-state ${css}"><i data-lucide="${icon}" class="${task.status==='running'?'spin':''}"></i>${label}</span></td>
+        <td>${escapeHtml(formatSvgTime(task.requested_at))}</td>
+        <td>${escapeHtml(formatSvgTime(task.finished_at))}</td>
+        <td class="muted" title="${escapeHtml(note)}">${escapeHtml(note)}</td>
+        <td>${rerun}</td></tr>`;
+    });
+    $('evalTaskTable').innerHTML = html;
+    refreshIcons();
+  }catch(e){
+    $('evalTaskTable').innerHTML = `<tr><td class="muted">任务记录读取失败：${escapeHtml(e.message)}</td></tr>`;
+  }
+}
+
+/** 一键重跑被重启打断或失败的任务 */
+async function rerunTask(taskId){
+  if(!confirm(`确定重跑任务 #${taskId}？将重新调用各站点 API 消耗额度。`)) return;
+  const r = await api(`/api/run/tasks/${taskId}/rerun`, {method:'POST'});
+  toast(r.msg);
+  if(r.ok){ loadEvalTasks(); watchRun(); }
+}
+
+/* ---------------- 推送记录 ---------------- */
+/** 设置页展示最近的 Webhook 推送结果（含失败原因）。 */
+async function loadNotifications(){
+  const table = $('notifyTable');
+  if(!table) return;
+  try{
+    const data = await api('/api/notifications?limit=20');
+    const items = data.items || [];
+    let html = `<tr><th>时间</th><th>站点</th><th>状态</th><th>结果</th><th>失败原因</th></tr>`;
+    if(!items.length) html += `<tr><td colspan="5" class="muted">暂无推送记录</td></tr>`;
+    items.forEach(item => {
+      const result = item.ok
+        ? `<span class="ok"><i data-lucide="circle-check"></i>已推送</span>`
+        : `<span class="bad"><i data-lucide="circle-x"></i>推送失败</span>`;
+      html += `<tr><td>${escapeHtml(formatSvgTime(item.created_at))}</td>
+        <td>${escapeHtml(item.relay_label || item.relay)}</td>
+        <td>${escapeHtml(item.status)}</td>
+        <td>${result}</td>
+        <td class="muted" title="${escapeHtml(item.error || '')}">${escapeHtml(item.error || '—')}</td></tr>`;
+    });
+    table.innerHTML = html;
+    refreshIcons();
+  }catch(e){
+    table.innerHTML = `<tr><td class="muted">推送记录读取失败：${escapeHtml(e.message)}</td></tr>`;
+  }
 }
 
 /* ---------------- 评测触发与进度 ---------------- */
@@ -1957,6 +2068,7 @@ function watchRun(){
         refreshIcons();
         toast('评测结束');
         initDash();
+        loadEvalTasks();
         if(!$('tab-relays').classList.contains('hidden')) loadRelays();
       }
     } catch(e) {
@@ -2405,14 +2517,16 @@ async function loadSettings(){
   $('s_svg_enabled').checked = s.svg_monitor_enabled;
   $('s_svg_interval').value = s.svg_interval_minutes;
   $('s_svg_relay_max').value = s.svg_relay_max_active ?? 2;
-  renderSvgWindows(s.svg_time_windows);
   $('s_svg_prompt').value = s.svg_drawing_prompt || '';
   $('s_svg_review_enabled').checked = s.svg_review_enabled;
   $('s_svg_review_model').value = s.svg_review_model || '';
   $('s_svg_review_reasoning').value = s.svg_review_reasoning_effort || 'low';
   $('s_svg_review_retry_count').value = s.svg_review_retry_count ?? 2;
   $('s_svg_review_prompt').value = s.svg_review_prompt || '';
+  $('s_webhook_enabled').checked = s.webhook_enabled;
+  $('s_webhook_url').value = s.webhook_url || '';
   await loadReviewRelays(s.svg_review_relay, s.svg_review_fallback_relay);
+  await loadNotifications();
 }
 
 /** 保存设置 */
@@ -2444,6 +2558,11 @@ async function saveSettings(){
   if(reviewRelay && reviewRelay === fallbackRelay){
     return toast('主评分渠道和备用评分渠道必须不同');
   }
+  const webhookEnabled = $('s_webhook_enabled').checked;
+  const webhookUrl = $('s_webhook_url').value.trim();
+  if(webhookEnabled && !/^https?:\/\//i.test(webhookUrl)){
+    return toast('启用异常通知前请填写 http(s) 开头的 Webhook 地址');
+  }
   const body = {
     schedule_enabled:$('s_enabled').checked, schedule_time:$('s_time').value||'09:00',
     baseline_days:+$('s_baseline').value||7, min_history_days:+$('s_minhist').value||3,
@@ -2465,6 +2584,8 @@ async function saveSettings(){
     svg_review_reasoning_effort:$('s_svg_review_reasoning').value,
     svg_review_retry_count:svgReviewRetryCount,
     svg_review_prompt:$('s_svg_review_prompt').value,
+    webhook_enabled:webhookEnabled,
+    webhook_url:webhookUrl,
   };
   await api('/api/settings', {method:'PUT', body:JSON.stringify(body)});
   toast('设置已保存');

@@ -7,7 +7,8 @@
 2. 为每个中转站生成单 provider 的 promptfoo 配置，调用 promptfoo eval 跑固定题库
 3. 解析评分结果，写入本地 SQLite（data/history.db）
 4. 将今日分数与近 N 天滑动基线对比，判断「正常 / 疑似掺水 / 恢复」
-5. 生成 HTML 日报（reports/日期.html），并推荐当前最优中转站
+5. 生成 HTML + Markdown 双格式日报（reports/日期.html / 日期.md），并推荐当前最优中转站
+6. 关键状态切换（新增疑似掺水 / 已恢复）按设置推送 Webhook
 
 依赖：Node.js 20.18.1+ 与本地 promptfoo、Python 3.10+（安装 requirements.txt）
 """
@@ -27,6 +28,7 @@ import time
 from concurrent import futures
 from pathlib import Path
 
+from relay_monitor import eval_tasks, notify
 from relay_monitor.app_paths import RESOURCE_DIR, USER_DATA_DIR
 from relay_monitor.request_options import (
     DEFAULT_MAX_INPUT_TOKENS, DEFAULT_MAX_OUTPUT_TOKENS, token_budget,
@@ -817,11 +819,15 @@ def init_db():
                 FROM runs_old"""
         )
         con.execute("DROP TABLE runs_old")
+    # 旧表迁移：补充 relay_label 与 model_id，历史记录保持空值。
     cols = [r[1] for r in con.execute("PRAGMA table_info(runs)")]
     if "relay_label" not in cols:
         con.execute("ALTER TABLE runs ADD COLUMN relay_label TEXT")
     if "model_id" not in cols:
         con.execute("ALTER TABLE runs ADD COLUMN model_id TEXT")
+    # 评测任务记录与 Webhook 推送记录：重启恢复、去重与失败留痕依赖这两张表。
+    eval_tasks.ensure_schema(con)
+    notify.ensure_schema(con)
     con.commit()
     return con
 
@@ -1132,6 +1138,41 @@ def history_rows(con, relay_name, today, days=7):
     return daily[:days]
 
 
+REPORT_COLUMNS = ("站点", "今日分数", "基线", "差值", "通过题数", "平均延迟", "状态", "事件")
+
+
+def report_cells(row):
+    """把结果行转换成日报表格的 8 个单元格文本。
+
+    HTML 与 Markdown 共用这一份转换，保证两种格式的站点、分数、判定完全一致。
+    """
+    diff = "—" if row["diff"] is None else f"{row['diff']:+.1f}"
+    base = "—" if row["baseline"] is None else str(row["baseline"])
+    score = "未计分" if row["score"] is None else str(row["score"])
+    return [
+        str(row["label"]), score, base, diff,
+        f"{row['passed']}/{row['total']}", f"{row['latency']:.0f} ms",
+        str(row["status"]), str(row["event"]),
+    ]
+
+
+def report_trends(rows, con, today):
+    """近 N 天分数序列：[(站点名, 天数, 分数文本列表)]，两种格式共用。"""
+    trends = []
+    for row in rows:
+        pts = history_rows(con, row["name"], today)
+        trends.append((row["label"], len(pts), [str(s) for _, s in reversed(pts)]))
+    return trends
+
+
+def recommendation_text(best, note):
+    """推荐卡片/引用块的纯文本，HTML 与 Markdown 必须完全一致。"""
+    if best is None:
+        return f"今日无推荐：{note}"
+    return (f"今日推荐：{best['label']}（今日分数 {best['score']}，"
+            f"状态 {best['status']}）{note}")
+
+
 def render_html(today, rows, best, note, con):
     """拼接当日 HTML 日报字符串（含总表、推荐卡片、近 7 天走势，Lucide 图标）。"""
     esc = html.escape
@@ -1188,38 +1229,33 @@ def render_html(today, rows, best, note, con):
 
     trs = []
     for r in rows:
-        diff = "—" if r["diff"] is None else f"{r['diff']:+.1f}"
-        base = "—" if r["baseline"] is None else r["baseline"]
-        # 评测异常：分数列显示错误说明而非数字
-        score_cell = "未计分" if r["score"] is None else r["score"]
+        cells = report_cells(r)
         cls = status_class(r["status"])
         trs.append(
-            f"<tr><td>{esc(r['label'])}</td><td>{score_cell}</td><td>{base}</td>"
-            f"<td>{diff}</td><td>{r['passed']}/{r['total']}</td>"
-            f"<td>{r['latency']:.0f} ms</td>"
-            f"<td class='{cls}'><i data-lucide='{status_icon(r['status'])}'></i>{r['status']}</td>"
-            f"<td class='{cls}'><i data-lucide='{event_icon(r['event'])}'></i>{r['event']}</td></tr>"
+            f"<tr><td>{esc(cells[0])}</td><td>{esc(cells[1])}</td><td>{esc(cells[2])}</td>"
+            f"<td>{esc(cells[3])}</td><td>{esc(cells[4])}</td>"
+            f"<td>{esc(cells[5])}</td>"
+            f"<td class='{cls}'><i data-lucide='{status_icon(r['status'])}'></i>"
+            f"{esc(cells[6])}</td>"
+            f"<td class='{cls}'><i data-lucide='{event_icon(r['event'])}'></i>"
+            f"{esc(cells[7])}</td></tr>"
         )
 
-    hist_parts = []
-    for r in rows:
-        pts = history_rows(con, r["name"], today)
-        seq = " → ".join(str(s) for _, s in reversed(pts))
-        hist_parts.append(
-            f"<p><b>{esc(r['label'])}</b> 近{len(pts)}天分数：{seq}</p>"
-        )
+    hist_parts = [
+        f"<p><b>{esc(label)}</b> 近{days}天分数：{' → '.join(seq)}</p>"
+        for label, days, seq in report_trends(rows, con, today)
+    ]
 
-    # 推荐卡：全部异常时显示警示说明
+    reco_text = recommendation_text(best, note)
     if best is not None:
         reco_html = (
-            f"<div class='card rec'><i data-lucide='award'></i><b>今日推荐：</b>"
-            f"{esc(best['label'])}（今日分数 {best['score']}，状态 {best['status']}）"
-            f"{esc(note)}</div>"
+            f"<div class='card rec'><i data-lucide='award'></i>"
+            f"<b>{esc(reco_text)}</b></div>"
         )
     else:
         reco_html = (
             f"<div class='card' style='border-color:#d1242f'>"
-            f"<i data-lucide='octagon-alert'></i><b>今日无推荐：</b>{esc(note)}</div>"
+            f"<i data-lucide='octagon-alert'></i><b>{esc(reco_text)}</b></div>"
         )
 
     return (
@@ -1229,8 +1265,7 @@ def render_html(today, rows, best, note, con):
         f"<style>{css}</style></head><body>"
         f"<h1>中转站质量日报 · {today}</h1>"
         + reco_html
-        + "<table><tr><th>站点</th><th>今日分数</th><th>基线</th><th>差值</th>"
-        "<th>通过题数</th><th>平均延迟</th><th>状态</th><th>事件</th></tr>"
+        + "<table><tr>" + "".join(f"<th>{esc(c)}</th>" for c in REPORT_COLUMNS) + "</tr>"
         + "".join(trs)
         + "</table>"
         + "<div class='card'><b>近 7 天走势</b>" + "".join(hist_parts) + "</div>"
@@ -1239,6 +1274,62 @@ def render_html(today, rows, best, note, con):
         + "<script>lucide.createIcons()</script>"
         + "</body></html>"
     )
+
+
+def _md_cell(value):
+    """Markdown 表格单元格转义：竖线会破坏表格结构，换行统一压平。"""
+    return str(value).replace("|", "\\|").replace("\n", " ")
+
+
+def render_markdown(today, rows, best, note, con):
+    """生成与 HTML 日报内容一致的 Markdown 版本。"""
+    lines = [
+        f"# 中转站质量日报 · {today}",
+        "",
+        f"> **{recommendation_text(best, note)}**",
+        "",
+        "| " + " | ".join(REPORT_COLUMNS) + " |",
+        "| " + " | ".join("---" for _ in REPORT_COLUMNS) + " |",
+    ]
+    for row in rows:
+        lines.append("| " + " | ".join(_md_cell(c) for c in report_cells(row)) + " |")
+    lines += ["", "## 近 7 天走势", ""]
+    for label, days, seq in report_trends(rows, con, today):
+        lines.append(f"- **{label}** 近{days}天分数：{' → '.join(seq)}")
+    lines += [
+        "",
+        "---",
+        "",
+        "判定规则：今日分数低于滑动基线超过阈值记为「疑似掺水」；"
+        "历史数据不足记为「观察期」；全部题目出错记为「评测异常」不参与判定。",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def write_reports(today, rows, best, note, con, log=print):
+    """一次性写出 HTML 与 Markdown 两种格式，返回文件路径。
+
+    先渲染两份文本再统一落盘，避免只更新其中一种；
+    latest.html / latest.md 同步覆盖，页面默认入口始终指向最新内容。
+    """
+    html_text = render_html(today, rows, best, note, con)
+    markdown_text = render_markdown(today, rows, best, note, con)
+    REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    targets = {
+        "html": REPORT_DIR / f"{today}.html",
+        "markdown": REPORT_DIR / f"{today}.md",
+        "latest_html": REPORT_DIR / "latest.html",
+        "latest_markdown": REPORT_DIR / "latest.md",
+    }
+    for name, path in targets.items():
+        text = markdown_text if name.endswith("markdown") else html_text
+        # 先写临时文件再替换，避免进程中断留下半截日报。
+        temp = path.with_name(path.name + ".tmp")
+        temp.write_text(text, encoding="utf-8")
+        temp.replace(path)
+    log(f"日报已生成（HTML + Markdown）：{targets['html'].name} / {targets['markdown'].name}")
+    return targets
 
 
 def run_all(relays=None, settings=None, questions=None, log=print, control=None):
@@ -1265,6 +1356,9 @@ def run_all(relays=None, settings=None, questions=None, log=print, control=None)
             "api_timeout_minutes": raw.get("api_timeout_minutes", DEFAULT_API_TIMEOUT_MINUTES),
             "reasoning_effort": raw.get("reasoning_effort", DEFAULT_REASONING_EFFORT),
             "anthropic_reasoning_effort": raw.get("anthropic_reasoning_effort", DEFAULT_REASONING_EFFORT),
+            # 异常通知默认关闭，仅在设置页显式开启并填写地址后推送。
+            "webhook_enabled": False,
+            "webhook_url": "",
         }
         # 命令行评测同样使用界面保存的 API 参数，避免两个入口产生不同请求。
         stored = migrate_token_budget_settings(con)
@@ -1272,6 +1366,10 @@ def run_all(relays=None, settings=None, questions=None, log=print, control=None)
                     "max_tokens", "max_input_tokens"):
             if key in stored:
                 settings[key] = stored[key]
+        if "webhook_enabled" in stored:
+            settings["webhook_enabled"] = stored["webhook_enabled"] == "1"
+        if "webhook_url" in stored:
+            settings["webhook_url"] = stored["webhook_url"]
     max_tokens = token_budget(settings.get("max_tokens", DEFAULT_MAX_OUTPUT_TOKENS), "输出 Token 预算")
     max_input_tokens = token_budget(
         settings.get("max_input_tokens", DEFAULT_MAX_INPUT_TOKENS), "输入 Token 预算"
@@ -1372,13 +1470,14 @@ def run_all(relays=None, settings=None, questions=None, log=print, control=None)
     stopped = control is not None and control.get("stop")
     if rows:
         best, note = pick_best(rows)
-        html_text = render_html(today, rows, best, note, con)
-        (REPORT_DIR / f"{today}.html").write_text(html_text, encoding="utf-8")
-        (REPORT_DIR / "latest.html").write_text(html_text, encoding="utf-8")
+        # 两种格式由同一份结果渲染并一起落盘，避免只更新其中一种。
+        write_reports(today, rows, best, note, con, log=log)
+        # 关键状态变化推送失败只记录原因，不影响评测与日报。
+        notify.dispatch(con, today, rows, settings, log=log)
         if best is not None:
-            log(f"日报已生成，今日推荐: {best['label']}（{best['score']}）{note}")
+            log(f"今日推荐: {best['label']}（{best['score']}）{note}")
         else:
-            log(f"日报已生成，但无可推荐站点{note}")
+            log(f"今日无可推荐站点{note}")
     elif stopped:
         log("本轮已被停止，未产生有效结果")
     else:

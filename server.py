@@ -16,6 +16,7 @@ import base64
 import concurrent.futures
 import hashlib
 import json
+import re
 import shutil
 import sqlite3
 import threading
@@ -33,7 +34,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 import monitor
-from relay_monitor import datasets, svg_artwork, svg_review
+from relay_monitor import datasets, eval_tasks, notify, svg_artwork, svg_review
 from relay_monitor.app_paths import RESOURCE_DIR
 from relay_monitor.request_options import (
     DEFAULT_MAX_INPUT_TOKENS, DEFAULT_MAX_OUTPUT_TOKENS, token_budget,
@@ -48,7 +49,7 @@ INDEX_PATH = BASE_DIR / "static" / "index.html"
 app = FastAPI(title="中转站质量监控系统")
 
 # 全局运行状态（防止并发评测 + 前端轮询进度）
-RUN_STATE = {"running": False, "started_at": None, "log": [], "paused": False}
+RUN_STATE = {"running": False, "started_at": None, "log": [], "paused": False, "task_id": None}
 # 评测控制字典（与 monitor 共享：stop/paused/proc）
 CONTROL = monitor.new_control()
 RUN_LOCK = threading.Lock()
@@ -112,6 +113,9 @@ def load_settings(con):
         "svg_review_reasoning_effort": "low",
         "svg_review_retry_count": str(svg_review.DEFAULT_REVIEW_RETRY_COUNT),
         "svg_review_prompt": "",
+        # 异常通知：默认关闭，用户填写 Webhook 地址后才推送关键状态变化。
+        "webhook_enabled": "0",
+        "webhook_url": "",
     }
     # 首次运行时用 config.json 的 settings 初始化缺省值
     rows = dict(con.execute("SELECT key, value FROM settings").fetchall())
@@ -162,6 +166,8 @@ def load_settings(con):
         "svg_review_reasoning_effort": merged["svg_review_reasoning_effort"],
         "svg_review_retry_count": int(merged["svg_review_retry_count"]),
         "svg_review_prompt": (merged["svg_review_prompt"] or "").strip() or svg_review.DEFAULT_REVIEW_PROMPT,
+        "webhook_enabled": merged["webhook_enabled"] == "1",
+        "webhook_url": merged["webhook_url"],
         "last_auto_date": merged.get("last_auto_date", ""),
     }
 
@@ -1382,14 +1388,91 @@ def evaluate_day(con, relays, date_str, settings):
     return rows
 
 
-def worker(log=print, relays=None):
-    """后台评测线程体：持有锁运行 run_all，并记录日志到 RUN_STATE。"""
+def recover_eval_tasks(con):
+    """启动恢复：把重启前未结束的评测任务标记为已中断，返回处理数量。"""
+    recovered = eval_tasks.recover_interrupted(con)
+    if recovered["running"] or recovered["queued"]:
+        print(f"[评测] 服务重启：{recovered['running']} 个进行中、"
+              f"{recovered['queued']} 个排队任务已标记为中断，可在仪表盘重跑")
+    return recovered
+
+
+def _eval_task_conn():
+    """任务表使用独立短连接，避免与评测主线程的 SQLite 连接互相阻塞。"""
+    con = sqlite3.connect(monitor.DB_PATH, timeout=10)
+    eval_tasks.ensure_schema(con)
+    return con
+
+
+def _finish_eval_task(task_id, status, note=None, summary=None):
+    """写入任务终态；任务记录失败不能影响评测线程本身。"""
+    if task_id is None:
+        return
+    try:
+        con = _eval_task_conn()
+        try:
+            eval_tasks.finish_task(con, task_id, status, note=note, summary=summary)
+        finally:
+            con.close()
+    except Exception as exc:
+        print(f"[评测] 任务 #{task_id} 状态写入失败：{type(exc).__name__}")
+
+
+def _create_eval_task(trigger, selected=None):
+    """创建排队中的评测任务，返回任务 id。"""
+    names = [r["name"] for r in selected] if selected else None
+    con = _eval_task_conn()
+    try:
+        return eval_tasks.create_task(con, trigger=trigger, relays=names)
+    finally:
+        con.close()
+
+
+def _start_eval_task(selected, trigger="manual", models=None):
+    """创建任务并启动后台线程；selected=None 表示全部启用站点。"""
+    if selected is not None:
+        # 单次评测允许选择刚从上游拉取的模型，不修改渠道默认模型。
+        for relay in selected:
+            override = (models or {}).get(relay["name"])
+            if isinstance(override, str) and override.strip():
+                relay["model"] = override.strip()
+    task_id = _create_eval_task(trigger, selected)
+
+    def starter():
+        """线程包装：捕获异常避免线程静默死亡。"""
+        try:
+            if not worker(relays=selected, task_id=task_id):
+                print(f"[评测] 任务 #{task_id} 未启动：已有评测在进行")
+        except Exception as e:
+            RUN_STATE["log"].append(f"[{datetime.datetime.now():%H:%M:%S}] 评测线程异常: {e}")
+            RUN_STATE["running"] = False
+
+    threading.Thread(target=starter, daemon=True).start()
+    return task_id
+
+
+def worker(log=print, relays=None, task_id=None):
+    """后台评测线程体：持有锁运行 run_all，并记录日志到 RUN_STATE。
+
+    task_id 对应的持久化任务会随执行进展更新状态：
+    完成 / 失败 / 被用户停止；进程重启则由启动恢复逻辑标记为已中断。
+    """
     with RUN_LOCK:
         if RUN_STATE["running"]:
+            _finish_eval_task(task_id, "interrupted", note="已有评测任务在进行，本次未启动")
             return False
-        RUN_STATE.update(running=True, started_at=time.time(), log=[], paused=False)
+        RUN_STATE.update(running=True, started_at=time.time(), log=[], paused=False,
+                         task_id=task_id)
     CONTROL.update(stop=False, paused=False, procs=[])
+    status, task_note, summary = "completed", None, None
     try:
+        if task_id is not None:
+            con = _eval_task_conn()
+            try:
+                eval_tasks.mark_running(con, task_id)
+            finally:
+                con.close()
+
         def hook(msg):
             """评测日志双写：控制台 + 前端可轮询的列表。"""
             log(msg)
@@ -1400,16 +1483,27 @@ def worker(log=print, relays=None):
             relays = [r for r in monitor.load_relays(con) if r.get("enabled", 1)]
         settings = load_settings(con)
         con.close()
-        monitor.run_all(relays=relays, settings=settings, log=hook,
-                        control=CONTROL)
+        rows, best, _ = monitor.run_all(relays=relays, settings=settings, log=hook,
+                                        control=CONTROL)
+        if CONTROL.get("stop"):
+            status = "stopped"
+            task_note = "用户强制停止，已完成站点的分数已保留"
+        else:
+            summary = (f"{len(rows)} 个站点完成" if rows else "没有可用站点") + (
+                f"，推荐 {best['label']}" if best else "，无推荐站点")
         return True
+    except Exception as exc:
+        status, task_note = "failed", f"评测线程异常：{type(exc).__name__}"
+        raise
     finally:
         RUN_STATE["running"] = False
         RUN_STATE["paused"] = False
+        RUN_STATE["task_id"] = None
         # 确保暂停的进程被恢复后再结束（防止残留挂起进程）
         if CONTROL.get("procs"):
             monitor.suspend_process(CONTROL, suspend=False)
         CONTROL["procs"] = []
+        _finish_eval_task(task_id, status, note=task_note, summary=summary)
 
 
 def scheduler_loop():
@@ -1424,7 +1518,8 @@ def scheduler_loop():
                         and s["last_auto_date"] != now.date().isoformat()):
                     save_setting(con, "last_auto_date", now.date().isoformat())
                     con.close()
-                    worker(print)
+                    # 定时任务同样落库，重启后能区分「已完成」与「被重启打断」。
+                    worker(print, task_id=_create_eval_task("scheduled"))
                     continue
             # SVG 监控按间隔运行；只在设定的监控时段内发起请求，时段外顺延到下一个时段开始。
             if s["svg_monitor_enabled"]:
@@ -1611,6 +1706,9 @@ class SettingsIn(BaseModel):
     svg_review_reasoning_effort: ReasoningEffort | None = None
     svg_review_retry_count: int | None = Field(default=None, ge=0, strict=True)
     svg_review_prompt: str | None = None
+    # 异常通知：缺省表示不修改；地址留空并启用会被拒绝。
+    webhook_enabled: bool | None = None
+    webhook_url: str | None = None
 
 
 class QuestionIn(BaseModel):
@@ -2067,6 +2165,19 @@ def update_settings(body: SettingsIn):
         if prompt in svg_review.BUILT_IN_REVIEW_PROMPTS:
             prompt = ""
         save_setting(con, "svg_review_prompt", prompt)
+    if body.webhook_enabled is not None or body.webhook_url is not None:
+        current = load_settings(con)
+        enabled = current["webhook_enabled"] if body.webhook_enabled is None else body.webhook_enabled
+        url = current["webhook_url"] if body.webhook_url is None else body.webhook_url.strip()
+        if url and not url.lower().startswith(("http://", "https://")):
+            con.close()
+            raise HTTPException(400, "Webhook 地址必须以 http:// 或 https:// 开头")
+        if enabled and not url:
+            con.close()
+            raise HTTPException(400, "启用异常通知前请先填写 Webhook 地址")
+        save_setting(con, "webhook_enabled", 1 if enabled else 0)
+        save_setting(con, "webhook_url", url)
+        print(f"[设置] 异常通知已{'启用' if enabled else '关闭'}")
     # 周期或时段变更后，立即按新配置重算下一次自动生成时间。
     if body.svg_interval_minutes is not None or body.svg_time_windows is not None:
         current = load_settings(con)
@@ -2078,6 +2189,17 @@ def update_settings(body: SettingsIn):
     save_setting(con, "last_auto_date", "")
     con.close()
     return {"ok": True}
+
+
+@app.get("/api/notifications")
+def notification_records(limit: int = 20):
+    """最近的关键状态推送记录（含失败原因），供设置页查看。"""
+    con = get_con()
+    try:
+        items = notify.list_notifications(con, limit)
+    finally:
+        con.close()
+    return {"items": items}
 
 
 class RunIn(BaseModel):
@@ -2271,23 +2393,49 @@ def trigger_run(body: RunIn = None):
         if not selected:
             return {"ok": False, "msg": "没有选中的站点"}
 
-        # 单次评测允许选择刚从上游拉取的模型，不修改渠道默认模型。
-        for relay in selected:
-            override = (body.models or {}).get(relay["name"])
-            if isinstance(override, str) and override.strip():
-                relay["model"] = override.strip()
-
-    def starter():
-        """线程包装：捕获异常避免线程静默死亡。"""
-        try:
-            worker(relays=selected)
-        except Exception as e:
-            RUN_STATE["log"].append(f"[{datetime.datetime.now():%H:%M:%S}] 评测线程异常: {e}")
-            RUN_STATE["running"] = False
-
-    threading.Thread(target=starter, daemon=True).start()
+    task_id = _start_eval_task(selected, "manual",
+                               models=body.models if body else None)
     names = [r["label"] for r in selected] if selected else "全部启用站点"
-    return {"ok": True, "msg": f"已开始评测：{names}"}
+    return {"ok": True, "msg": f"已开始评测：{names}", "task_id": task_id}
+
+
+@app.get("/api/run/tasks")
+def list_eval_tasks(limit: int = 20):
+    """评测任务记录：区分正常完成、失败、停止与重启中断。"""
+    con = _eval_task_conn()
+    try:
+        items = eval_tasks.list_tasks(con, limit)
+    finally:
+        con.close()
+    return {"items": items}
+
+
+@app.post("/api/run/tasks/{task_id}/rerun")
+def rerun_eval_task(task_id: int):
+    """一键重跑：沿用原任务的站点范围，重新创建一个新任务。"""
+    if RUN_STATE["running"]:
+        return {"ok": False, "msg": "评测正在进行中"}
+    con = get_con()
+    task = eval_tasks.get_task(con, task_id)
+    if not task:
+        con.close()
+        raise HTTPException(404, "评测任务不存在")
+    names = task.get("relays")
+    all_relays = {r["name"]: r for r in monitor.load_relays(con)}
+    con.close()
+
+    if names:
+        missing = [n for n in names if n not in all_relays]
+        selected = [dict(all_relays[n]) for n in names if n in all_relays]
+        if not selected:
+            return {"ok": False, "msg": "原任务涉及的站点已全部删除，无法重跑"}
+        if missing:
+            print(f"[评测] 重跑任务 #{task_id} 跳过已删除站点：{', '.join(missing)}")
+    else:
+        selected = None
+    new_task_id = _start_eval_task(selected, "rerun")
+    return {"ok": True, "msg": f"已重新开始评测（原任务 #{task_id}）",
+            "task_id": new_task_id}
 
 
 @app.post("/api/run/pause")
@@ -2413,12 +2561,26 @@ def day_detail(date_str: str):
                     "score": best["score"], "status": best["status"]}
     con.close()
     return {"date": date_str, "rows": rows, "trends": trends,
-            "best": best, "note": note, "days": days}
+            "best": best, "note": note, "days": days,
+            "reports": {
+                "html": (monitor.REPORT_DIR / f"{date_str}.html").exists(),
+                "markdown": (monitor.REPORT_DIR / f"{date_str}.md").exists(),
+            }}
 
 
 @app.get("/api/report/{date_str}")
-def get_report(date_str: str):
-    """返回某日 HTML 日报文件。"""
+def get_report(date_str: str, format: Literal["html", "markdown"] = "html"):
+    """返回某日日报；format=markdown 时以附件形式下载 Markdown 版本。"""
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_str):
+        raise HTTPException(400, "日期格式应为 YYYY-MM-DD")
+    if format == "markdown":
+        path = monitor.REPORT_DIR / f"{date_str}.md"
+        if not path.exists():
+            raise HTTPException(404, "该日期只有 HTML 日报（历史日报没有 Markdown 版本）")
+        return FileResponse(
+            path, media_type="text/markdown; charset=utf-8",
+            filename=f"relay-report-{date_str}.md",
+        )
     path = monitor.REPORT_DIR / f"{date_str}.html"
     if not path.exists():
         raise HTTPException(404, "该日期没有日报")
@@ -2451,6 +2613,8 @@ def on_startup():
             datetime.datetime.now(), settings["svg_time_windows"], settings["svg_interval_minutes"]
         )
         save_setting(con, "svg_next_run_at", next_run.isoformat(timespec="seconds"))
+    # 重启后进程内状态已丢失：把未结束的评测任务标记为已中断，页面可一键重跑。
+    recover_eval_tasks(con)
     con.close()
     recover_svg_generations()
     threading.Thread(target=scheduler_loop, daemon=True).start()
