@@ -428,6 +428,38 @@ td .lucide{margin-right:2px}
   background:#2E2A20;color:#F8F2E0;font-size:11.5px;border:1px solid #6B5334;
   box-shadow:0 14px 34px rgba(46,42,32,.4);animation:toastIn .24s var(--ease);
 }
+/* ---------- 顶部低分提示 / 声音引导 ---------- */
+@keyframes noticeIn{from{opacity:0;transform:translateY(-7px)}to{opacity:1;transform:none}}
+.top-notices{
+  position:fixed;top:10px;left:calc(var(--sidebar-w) + 18px);right:18px;z-index:96;
+  display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none;
+}
+.notice{
+  pointer-events:auto;display:flex;align-items:center;gap:9px;width:max-content;
+  max-width:min(780px,100%);padding:8px 10px 8px 12px;border:1px solid var(--line-strong);
+  border-left:3px solid var(--red);border-radius:6px;background:var(--panel);color:var(--ink);
+  box-shadow:var(--shadow);font-size:11.5px;animation:noticeIn .22s var(--ease);
+}
+.notice-guide{border-left-color:var(--gold)}
+.notice-alert{cursor:pointer}
+.notice>.lucide{flex:none;width:15px;height:15px;color:var(--red)}
+.notice-guide>.lucide{color:var(--gold)}
+.notice-text{min-width:0;overflow-wrap:anywhere}
+.notice .btn{flex:none;white-space:nowrap}
+.notice-close{
+  flex:none;width:22px;height:22px;padding:0;border:0;border-radius:4px;background:transparent;
+  color:var(--sub);font:400 16px/1 var(--font-ui);cursor:pointer;
+}
+.notice-close:hover{color:var(--ink);background:var(--row-hover)}
+@media(max-width:1180px){
+  .top-notices{top:64px;left:14px;right:14px}
+  .notice{width:auto}
+}
+@media(max-width:620px){
+  .top-notices{top:62px;left:10px;right:10px}
+  .notice{font-size:11px;flex-wrap:wrap}
+  .notice-text{flex:1 1 100%;order:2}
+}
 dialog{
   width:min(640px,92vw);padding:18px;border:1px solid var(--line-strong);border-radius:9px;
   background:var(--panel) url("/static/assets/card-paper.png") center/420px repeat;
@@ -507,6 +539,20 @@ dialog .form2 .row{gap:6px}
 </style>
 </head>
 <body>
+<div id="topNotices" class="top-notices" aria-live="polite">
+  <div id="svgScoreAlert" class="notice notice-alert hidden" role="status">
+    <i data-lucide="volume-2"></i>
+    <span class="notice-text" id="svgScoreAlertText"></span>
+    <button class="btn btn-sm" type="button" id="svgScoreAlertView">查看</button>
+    <button class="notice-close" type="button" id="svgScoreAlertClose" aria-label="关闭低分提示">×</button>
+  </div>
+  <div id="svgAudioGuide" class="notice notice-guide hidden" role="status">
+    <i data-lucide="volume-2"></i>
+    <span class="notice-text">浏览器要求先与页面交互才能播放声音。开启后可听到约 3 秒的低分提示音。</span>
+    <button class="btn btn-sm btn-primary" type="button" id="svgAudioEnable">开启声音</button>
+    <button class="notice-close" type="button" id="svgAudioDismiss" aria-label="暂不开启声音">×</button>
+  </div>
+</div>
 <header>
   <div class="brand">
     <img src="/static/assets/logo.webp" alt="中转站质量监控标志">
@@ -724,6 +770,11 @@ dialog .form2 .row{gap:6px}
         <label for="s_svg_review_prompt" style="margin-top:8px">评分提示词</label>
         <textarea id="s_svg_review_prompt" rows="12"></textarea>
         <p class="muted" style="margin:6px 0 0">评分只依据成品图。自定义提示词需返回 score 字段，留空保存可恢复默认。</p>
+        <label style="margin:10px 0 0"><input type="checkbox" id="s_svg_alert_enabled" style="width:auto"> 低分时播放声音告警</label>
+        <label for="s_svg_alert_threshold" style="margin-top:8px">低分告警阈值（分，默认 70）</label>
+        <input type="number" id="s_svg_alert_threshold" min="0" max="100" step="1" value="70">
+        <p class="muted" style="margin:6px 0 0">新完成的动画评分低于阈值时，页面顶部提示并播放约 3 秒提示音；同一批多条只响一次。关闭声音后仅保留顶部提示。</p>
+        <button class="btn btn-sm" type="button" onclick="previewSvgAlertSound()"><i data-lucide="play"></i>试听提示音</button>
         <div><label>基线窗口（天，默认 7）</label><input type="number" id="s_baseline" min="3" max="30" value="7"></div>
         <div><label>观察期最少历史（天，默认 3）</label><input type="number" id="s_minhist" min="1" max="10" value="3"></div>
         <div><label>掺水判定阈值（分，默认 8）</label><input type="number" id="s_drop" step="0.5" value="8"></div>
@@ -814,12 +865,12 @@ dialog .form2 .row{gap:6px}
   <div class="svg-preview-large-wrap">
     <iframe id="svgPreviewFrame" class="svg-preview-large" title="放大的鹈鹕骑车 SVG 动画" sandbox></iframe>
   </div>
+  <p class="svg-preview-dialog-note" id="svgPreviewComment" hidden></p>
   <p class="svg-preview-dialog-note">点击外侧区域或按 Esc 缩小返回表格</p>
 </dialog>
 
 <div id="toast"></div>
 
-  <p class="svg-preview-dialog-note" id="svgPreviewComment" hidden></p>
 <script>
 /* ---------------- 通用 ---------------- */
 const $ = id => document.getElementById(id);
@@ -835,6 +886,18 @@ const relayModelCache = new Map(); // 渠道 -> 最近一次上游模型列表
 const svgRowSignatures = new Map(); // 按记录缓存，避免轮询重载未变化的 SVG iframe
 let lastSvgPreviewTrigger = null;
 const expandedStations = new Set();  // 已展开「每次评测明细」的站点
+// SVG 低分告警：首次拉取只建立基线，之后只对“新完成且低于阈值”的记录播报。
+let svgAlertPollTimer = null;
+let svgAlertPrimed = false;
+let svgAlertConfig = {enabled:true, threshold:70};
+let svgAudioCtx = null;
+let svgAudioUnlocked = false;
+let svgAlertSoundNodes = null;
+let lastSvgAlertSoundAt = 0;
+const svgAlertScores = new Map();   // 记录 id -> 最近一次已知分数（未评分为 null）
+const svgAlertBatches = new Map();  // 批次键 -> 首次提示时间，同批只响一次
+const SVG_AUDIO_GUIDE_KEY = 'relay-monitor-svg-alert-guide-dismissed';
+const SVG_ALERT_SOUND_COOLDOWN_MS = 8000;
 
 /** 展开/收起某站的每次评测明细 */
 function toggleRuns(name){
@@ -1119,6 +1182,256 @@ function svgStatusMeta(status){
   }[status] || ['未知状态','circle-question','failed'];
 }
 
+/* ---------------- SVG 低分声音告警 ---------------- */
+/** 同步告警配置；source 可以是 /api/settings 响应或保存请求体。 */
+function applySvgAlertConfig(source = {}){
+  if(Object.prototype.hasOwnProperty.call(source, 'svg_score_alert_enabled')){
+    svgAlertConfig.enabled = source.svg_score_alert_enabled !== false;
+  }
+  if(Object.prototype.hasOwnProperty.call(source, 'svg_score_alert_threshold')){
+    const threshold = Number(source.svg_score_alert_threshold);
+    if(Number.isFinite(threshold)) svgAlertConfig.threshold = threshold;
+  }
+  if(!svgAlertConfig.enabled){
+    stopSvgAlertSound();
+    hideSvgAudioGuide(false);
+  }else{
+    maybeShowSvgAudioGuide();
+  }
+}
+
+/** 首次进入且声音尚未解锁时给一次轻量引导，不弹窗打断操作。 */
+function maybeShowSvgAudioGuide(){
+  const guide = $('svgAudioGuide');
+  if(!guide) return;
+  let dismissed = false;
+  try { dismissed = localStorage.getItem(SVG_AUDIO_GUIDE_KEY) === '1'; } catch(e){}
+  if(!svgAlertConfig.enabled || svgAudioUnlocked || dismissed){
+    guide.classList.add('hidden');
+    return;
+  }
+  guide.classList.remove('hidden');
+  refreshIcons();
+}
+
+/** 关闭声音引导；persist=true 表示用户主动忽略，下次进入不再提示。 */
+function hideSvgAudioGuide(persist = false){
+  const guide = $('svgAudioGuide');
+  if(guide) guide.classList.add('hidden');
+  if(persist){
+    try { localStorage.setItem(SVG_AUDIO_GUIDE_KEY, '1'); } catch(e){}
+  }
+}
+
+/** 懒创建 AudioContext；浏览器不支持时返回 null。 */
+function getSvgAudioContext(){
+  if(svgAudioCtx) return svgAudioCtx;
+  const AudioCtor = window.AudioContext || window.webkitAudioContext;
+  if(!AudioCtor) return null;
+  try { svgAudioCtx = new AudioCtor(); }
+  catch(e){
+    console.warn('[SVG告警] 无法创建音频上下文', e);
+    svgAudioCtx = null;
+  }
+  return svgAudioCtx;
+}
+
+/** 必须在用户手势中调用；解锁后关闭首次引导。 */
+async function unlockSvgAlertAudio(){
+  const ctx = getSvgAudioContext();
+  if(!ctx) return false;
+  try {
+    if(ctx.state === 'suspended') await ctx.resume();
+  } catch(e){
+    console.warn('[SVG告警] 音频上下文恢复失败', e);
+  }
+  svgAudioUnlocked = ctx.state === 'running';
+  if(svgAudioUnlocked) hideSvgAudioGuide(true);
+  return svgAudioUnlocked;
+}
+
+/** 现场合成约 3 秒的高频提示音，不依赖外部音频文件。 */
+function playSvgAlertSound(){
+  if(!svgAlertConfig.enabled) return false;
+  const ctx = getSvgAudioContext();
+  if(!ctx) return false;
+  if(ctx.state !== 'running'){
+    svgAudioUnlocked = false;
+    maybeShowSvgAudioGuide();
+    return false;
+  }
+  stopSvgAlertSound();
+  const now = ctx.currentTime + 0.02;
+  const duration = 3;
+  const master = ctx.createGain();
+  master.gain.setValueAtTime(0.0001, now);
+  master.gain.exponentialRampToValueAtTime(0.1, now + 0.05);
+  master.gain.setValueAtTime(0.1, now + duration - 0.25);
+  master.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+  master.connect(ctx.destination);
+  // 方波在高低两个音高间切换，叠一层轻微锯齿波制造刺耳但不过量的警报感。
+  const tone = ctx.createOscillator();
+  tone.type = 'square';
+  const lowTone = 1240, highTone = 1660;
+  for(let offset = 0; offset < duration; offset += 0.18){
+    tone.frequency.setValueAtTime(Math.floor(offset / 0.18) % 2 ? highTone : lowTone, now + offset);
+  }
+  const overtone = ctx.createOscillator();
+  overtone.type = 'sawtooth';
+  overtone.frequency.setValueAtTime(highTone + 12, now);
+  overtone.frequency.linearRampToValueAtTime(lowTone + 6, now + duration);
+  const mix = ctx.createGain();
+  mix.gain.value = 0.5;
+  tone.connect(mix);
+  overtone.connect(mix);
+  mix.connect(master);
+  tone.start(now);
+  overtone.start(now);
+  tone.stop(now + duration);
+  overtone.stop(now + duration);
+  svgAlertSoundNodes = {master, tone, overtone};
+  overtone.onended = () => {
+    if(svgAlertSoundNodes?.master === master) svgAlertSoundNodes = null;
+    try { master.disconnect(); } catch(e){}
+  };
+  return true;
+}
+
+/** 停止正在播放的告警，设置页关闭声音时立即生效。 */
+function stopSvgAlertSound(){
+  if(!svgAlertSoundNodes) return;
+  const {master, tone, overtone} = svgAlertSoundNodes;
+  svgAlertSoundNodes = null;
+  try { tone.stop(); } catch(e){}
+  try { overtone.stop(); } catch(e){}
+  try { master.disconnect(); } catch(e){}
+}
+
+/** 顶部只保留一条低分提示，同批多条合并展示。 */
+function showSvgScoreAlertBanner(lows){
+  const node = $('svgScoreAlert');
+  const text = $('svgScoreAlertText');
+  if(!node || !text || !lows.length) return;
+  const sorted = lows.slice().sort((a, b) => a.score - b.score);
+  const first = sorted[0];
+  const relay = first.relay_label || first.relay || '未知渠道';
+  const model = first.model_id || '未记录模型';
+  const extra = sorted.length > 1 ? `（同批共 ${sorted.length} 条低分）` : '';
+  text.textContent = `SVG 画面评分偏低：${relay} · ${model} · ${first.score.toFixed(1)} 分${extra}`;
+  node.classList.remove('hidden');
+  refreshIcons();
+}
+
+function hideSvgScoreAlertBanner(){
+  $('svgScoreAlert')?.classList.add('hidden');
+}
+
+/** 点击提示直接切到动画页并定位生成记录。 */
+function openSvgScoreAlertView(){
+  hideSvgScoreAlertBanner();
+  document.querySelector('nav button[data-tab="svg"]')?.click();
+  window.setTimeout(() => {
+    $('svgGenerationTable')?.scrollIntoView({behavior:'smooth', block:'start'});
+  }, 60);
+}
+
+/**
+ * 对比两次轮询结果：
+ * - 首次只建立基线，避免刷新页面时对历史低分连环告警；
+ * - 新记录首次拿到分数、或从“未评分”变为已评分且低于阈值时才提示；
+ * - 同一 trigger + requested_at 视为同一批，只响一次。
+ */
+function processSvgScoreAlerts(items){
+  if(!Array.isArray(items)) return;
+  const currentIds = new Set();
+  const lowBatches = new Map();
+  const now = Date.now();
+  for(const [key, at] of svgAlertBatches){
+    if(now - at > 24 * 60 * 60 * 1000) svgAlertBatches.delete(key);
+  }
+  for(const item of items){
+    const id = String(Number(item.id));
+    currentIds.add(id);
+    const score = item.status === 'completed' && item.score !== null && item.score !== undefined
+      && Number.isFinite(Number(item.score)) ? Number(item.score) : null;
+    const previous = svgAlertScores.has(id) ? svgAlertScores.get(id) : undefined;
+    const isNew = previous === undefined;
+    const justScored = score !== null && (isNew || previous === null);
+    svgAlertScores.set(id, score);
+    if(!svgAlertPrimed || !justScored || score >= svgAlertConfig.threshold) continue;
+    const batchKey = `${item.trigger || 'unknown'}|${item.requested_at || id}`;
+    if(svgAlertBatches.has(batchKey)) continue;
+    if(!lowBatches.has(batchKey)) lowBatches.set(batchKey, []);
+    lowBatches.get(batchKey).push({...item, score});
+  }
+  for(const id of [...svgAlertScores.keys()]){
+    if(!currentIds.has(id)) svgAlertScores.delete(id);
+  }
+  if(!svgAlertPrimed){
+    svgAlertPrimed = true;
+    return;
+  }
+  for(const [batchKey, lows] of lowBatches){
+    svgAlertBatches.set(batchKey, Date.now());
+    showSvgScoreAlertBanner(lows);
+    // 8 秒内连续不同批次也只响一次，避免多条记录先后完成时连环炸。
+    if(svgAlertConfig.enabled && Date.now() - lastSvgAlertSoundAt >= SVG_ALERT_SOUND_COOLDOWN_MS){
+      if(playSvgAlertSound()) lastSvgAlertSoundAt = Date.now();
+    }
+  }
+}
+
+/** 全局低频轮询负责在任意页面听见告警；动画页轮询同样会调用上面的处理函数。 */
+function startSvgAlertPolling(){
+  if(svgAlertPollTimer) return;
+  const tick = async () => {
+    if(svgInitialized) return; // 动画页已启动 2 秒轮询，无需重复请求。
+    try{
+      const data = await api('/api/svg-generations?limit=50');
+      processSvgScoreAlerts(data.items || []);
+    }catch(e){
+      console.warn('[SVG告警] 状态轮询失败', e);
+    }
+  };
+  tick();
+  svgAlertPollTimer = setInterval(tick, 3000);
+}
+
+/** 首次进入提示 + 任意点击/按键时解锁浏览器音频权限。 */
+function initSvgAlertAudio(){
+  $('svgAudioEnable')?.addEventListener('click', async () => {
+    const ok = await unlockSvgAlertAudio();
+    toast(ok ? '声音已开启' : '当前浏览器不允许播放声音');
+  });
+  $('svgAudioDismiss')?.addEventListener('click', () => {
+    hideSvgAudioGuide(true);
+    toast('已关闭声音引导，可在设置页随时开启');
+  });
+  const unlockOnGesture = async event => {
+    if(event.target?.closest?.('#svgAudioDismiss')) return;
+    if(await unlockSvgAlertAudio()){
+      window.removeEventListener('pointerdown', unlockOnGesture);
+      window.removeEventListener('keydown', unlockOnGesture);
+    }
+  };
+  window.addEventListener('pointerdown', unlockOnGesture, {passive:true});
+  window.addEventListener('keydown', unlockOnGesture);
+  $('svgScoreAlert')?.addEventListener('click', event => {
+    if(event.target.closest('button')) return;
+    openSvgScoreAlertView();
+  });
+  $('svgScoreAlertView')?.addEventListener('click', openSvgScoreAlertView);
+  $('svgScoreAlertClose')?.addEventListener('click', hideSvgScoreAlertBanner);
+  maybeShowSvgAudioGuide();
+}
+
+/** 设置页试听按钮：需要先勾选告警声音，避免用户误以为“关闭也能响”。 */
+async function previewSvgAlertSound(){
+  if(!$('s_svg_alert_enabled')?.checked) return toast('请先勾选「低分时播放声音告警」');
+  if(!await unlockSvgAlertAudio()) return toast('声音尚未解锁，请先点击页面任意位置再试');
+  playSvgAlertSound();
+}
+
 /** 填充 SVG 生成渠道下拉框；模型列表只在用户主动拉取后缓存。 */
 async function loadSvgRelayOptions(){
   const select = $('svgRelaySelect');
@@ -1231,6 +1544,8 @@ async function loadSvgGenerations(){
       : '<i data-lucide="wand-sparkles"></i>立即生成动画';
   }
   const rows = data.items || [];
+  // 动画页轮询同时驱动低分告警，避免与全局轮询重复响铃（批次去重）。
+  processSvgScoreAlerts(rows);
   const table = $('svgGenerationTable');
   if(!table.tHead || !table.tBodies.length){
     table.innerHTML = '<thead><tr><th>动画预览</th><th>生成渠道</th><th>模型</th><th>状态</th><th>触发方式</th><th>请求时间</th><th>分数</th><th>耗时</th><th>说明</th></tr></thead><tbody></tbody>';
@@ -1260,9 +1575,6 @@ async function loadSvgGenerations(){
     const relayLabel = escapeHtml(row.relay_label);
     const relayName = escapeHtml(row.relay);
     const model = escapeHtml(row.model_id);
-    const preview = row.status === 'completed'
-      ? `<div class="svg-preview-trigger" role="button" tabindex="0" data-svg-preview-id="${id}" data-svg-preview-title="${escapeHtml(`${row.relay_label} · ${row.model_id}`)}" data-svg-preview-time="${escapeHtml(formatSvgTime(row.completed_at))}" data-svg-preview-score="${scoreText}" data-svg-preview-comment="${escapeHtml(row.score_comment || '')}" aria-label="点击放大播放 ${relayLabel} 生成的鹈鹕骑车动画"><iframe class="svg-preview" src="/api/svg-generations/${id}/preview" title="${relayLabel} 生成的鹈鹕骑车动画" sandbox loading="lazy"></iframe><span class="svg-preview-hint">点击放大播放</span></div>`
-      : `<div class="svg-preview-empty"><i data-lucide="${icon}" class="${row.status==='generating'?'spin':''}"></i>${row.status==='failed' ? '未生成' : label}</div>`;
     const attempts = Math.max(1, Number(row.attempts) || 1);
     const retryCount = attempts - 1;
     // 分数标注评分依据，渲染失败直接显示原因。
@@ -1276,6 +1588,9 @@ async function loadSvgGenerations(){
     const scoreCell = scoreText
       ? `<span class="svg-score ${scoreClass}" title="${escapeHtml(basisLabel)}">${scoreText} 分</span><div class="muted">${escapeHtml(basisLabel)}</div>`
       : `<span class="svg-score is-na">${escapeHtml(unscoredLabel)}</span>`;
+    const preview = row.status === 'completed'
+      ? `<div class="svg-preview-trigger" role="button" tabindex="0" data-svg-preview-id="${id}" data-svg-preview-title="${escapeHtml(`${row.relay_label} · ${row.model_id}`)}" data-svg-preview-time="${escapeHtml(formatSvgTime(row.completed_at))}" data-svg-preview-score="${scoreText}" data-svg-preview-comment="${escapeHtml(row.score_comment || '')}" aria-label="点击放大播放 ${relayLabel} 生成的鹈鹕骑车动画"><iframe class="svg-preview" src="/api/svg-generations/${id}/preview" title="${relayLabel} 生成的鹈鹕骑车动画" sandbox loading="lazy"></iframe><span class="svg-preview-hint">点击放大播放</span></div>`
+      : `<div class="svg-preview-empty"><i data-lucide="${icon}" class="${row.status==='generating'?'spin':''}"></i>${row.status==='failed' ? '未生成' : label}</div>`;
     const retryHint = row.status === 'failed'
       ? `上游临时故障，自动重试 ${retryCount} 次仍未成功`
       : (row.status === 'completed'
@@ -1289,14 +1604,14 @@ async function loadSvgGenerations(){
       : '';
     const beginAt = row.started_at || (row.status === 'queued' ? '' : row.requested_at);
     const elapsed = `<span class="svg-elapsed${row.status === 'generating' ? ' is-live' : ''}" data-svg-elapsed data-begin="${escapeHtml(beginAt)}" data-end="${escapeHtml(row.completed_at || '')}">${escapeHtml(formatElapsed(beginAt, row.completed_at))}</span>`;
+    const reviewNote = row.score_comment
+      ? `<div class="muted">评分：${escapeHtml(row.score_comment)}</div>`
+      : '';
     const note = row.status === 'failed'
       ? `${retryBadge}<span class="svg-error">${escapeHtml(row.error_detail || '渠道没有返回可用 SVG')}</span><div class="muted">${row.failure_log_available
           ? `<a href="/api/svg-generations/${id}/failure-log">下载完整失败日志</a>`
           : '该记录未保留原始日志'}</div>`
       : `${retryBadge}<div>${row.status === 'completed' ? '动画可播放' : '等待渠道返回动画'}</div>${reviewNote}`;
-    const reviewNote = row.score_comment
-      ? `<div class="muted">评分：${escapeHtml(row.score_comment)}</div>`
-      : '';
     const triggerLabel = row.trigger === 'scheduled' ? '自动监控'
       : (row.trigger === 'validation' ? '开发验证' : '手动生成');
     const html = `<tr data-svg-generation-id="${id}"><td>${preview}</td><td><b>${relayLabel}</b><div class="muted">${relayName}</div></td>
@@ -1871,11 +2186,6 @@ function collectSvgWindows(){
   }));
 }
 
-/** 读取并回填设置表单 */
-async function loadSettings(){
-  const s = await api('/api/settings');
-  $('s_enabled').checked = s.schedule_enabled;
-  $('s_time').value = s.schedule_time;
 /** 回填 AI 评分的主渠道和备用渠道。 */
 async function loadReviewRelays(selected, fallback){
   const select = $('s_svg_review_relay');
@@ -1889,6 +2199,11 @@ async function loadReviewRelays(selected, fallback){
   fallbackSelect.value = fallback || '';
 }
 
+/** 读取并回填设置表单 */
+async function loadSettings(){
+  const s = await api('/api/settings');
+  $('s_enabled').checked = s.schedule_enabled;
+  $('s_time').value = s.schedule_time;
   $('s_baseline').value = s.baseline_days;
   $('s_minhist').value = s.min_history_days;
   $('s_drop').value = s.drop_threshold;
@@ -1902,19 +2217,22 @@ async function loadReviewRelays(selected, fallback){
   $('s_par').value = s.station_parallel;
   $('s_svg_enabled').checked = s.svg_monitor_enabled;
   $('s_svg_interval').value = s.svg_interval_minutes;
-  renderSvgWindows(s.svg_time_windows);
-}
-
-/** 保存设置 */
-async function saveSettings(){
-  const outputTokens = Number($('s_tokens').value);
   $('s_svg_prompt').value = s.svg_drawing_prompt || '';
   $('s_svg_review_enabled').checked = s.svg_review_enabled;
   $('s_svg_review_model').value = s.svg_review_model || '';
   $('s_svg_review_reasoning').value = s.svg_review_reasoning_effort || 'low';
   $('s_svg_review_retry_count').value = s.svg_review_retry_count ?? 2;
   $('s_svg_review_prompt').value = s.svg_review_prompt || '';
+  $('s_svg_alert_enabled').checked = s.svg_score_alert_enabled !== false;
+  $('s_svg_alert_threshold').value = s.svg_score_alert_threshold ?? 70;
+  renderSvgWindows(s.svg_time_windows);
+  applySvgAlertConfig(s);
   await loadReviewRelays(s.svg_review_relay, s.svg_review_fallback_relay);
+}
+
+/** 保存设置 */
+async function saveSettings(){
+  const outputTokens = Number($('s_tokens').value);
   const inputTokens = Number($('s_input_tokens').value);
   if(!Number.isSafeInteger(outputTokens) || outputTokens < 1 || !Number.isSafeInteger(inputTokens) || inputTokens < 1){
     return toast('输出 Token 和输入 Token 预算请输入正整数');
@@ -1927,11 +2245,6 @@ async function saveSettings(){
   if(!svgWindows.length) return toast('请至少添加一个动画监控时间段');
   if(svgWindows.some(w => !w.start || !w.end)) return toast('请填写完整的监控时间段');
   if(svgWindows.some(w => w.start === w.end)) return toast('时间段的开始和结束时间不能相同');
-  const body = {
-    schedule_enabled:$('s_enabled').checked, schedule_time:$('s_time').value||'09:00',
-    baseline_days:+$('s_baseline').value||7, min_history_days:+$('s_minhist').value||3,
-    drop_threshold:+$('s_drop').value||8, max_tokens:outputTokens, max_input_tokens:inputTokens,
-    api_timeout_minutes:apiTimeout,
   const drawingPrompt = $('s_svg_prompt').value.trim();
   const svgReviewRetryCount = $('s_svg_review_retry_count').valueAsNumber;
   if(!Number.isSafeInteger(svgReviewRetryCount) || svgReviewRetryCount < 0){
@@ -1942,6 +2255,15 @@ async function saveSettings(){
   if(reviewRelay && reviewRelay === fallbackRelay){
     return toast('主评分渠道和备用评分渠道必须不同');
   }
+  const alertThreshold = Number($('s_svg_alert_threshold').value);
+  if(!Number.isFinite(alertThreshold) || alertThreshold < 0 || alertThreshold > 100){
+    return toast('低分告警阈值请输入 0–100 之间的分数');
+  }
+  const body = {
+    schedule_enabled:$('s_enabled').checked, schedule_time:$('s_time').value||'09:00',
+    baseline_days:+$('s_baseline').value||7, min_history_days:+$('s_minhist').value||3,
+    drop_threshold:+$('s_drop').value||8, max_tokens:outputTokens, max_input_tokens:inputTokens,
+    api_timeout_minutes:apiTimeout,
     reasoning_effort:$('s_reasoning').value,
     anthropic_reasoning_effort:$('s_anthropic_reasoning').value,
     concurrency:+$('s_conc').value||5, concurrency_fallback:1,
@@ -1949,11 +2271,6 @@ async function saveSettings(){
     svg_monitor_enabled:$('s_svg_enabled').checked,
     svg_interval_minutes:Math.max(1,Math.min(1440,+$('s_svg_interval').value||30)),
     svg_time_windows:svgWindows,
-  };
-  await api('/api/settings', {method:'PUT', body:JSON.stringify(body)});
-  toast('设置已保存');
-}
-
     svg_drawing_prompt:drawingPrompt,
     svg_review_enabled:$('s_svg_review_enabled').checked,
     svg_review_relay:reviewRelay,
@@ -1962,12 +2279,28 @@ async function saveSettings(){
     svg_review_reasoning_effort:$('s_svg_review_reasoning').value,
     svg_review_retry_count:svgReviewRetryCount,
     svg_review_prompt:$('s_svg_review_prompt').value,
+    svg_score_alert_enabled:$('s_svg_alert_enabled').checked,
+    svg_score_alert_threshold:alertThreshold,
+  };
+  await api('/api/settings', {method:'PUT', body:JSON.stringify(body)});
+  applySvgAlertConfig(body);
+  toast('设置已保存');
+}
+
 /* ---------------- 启动 ---------------- */
-applyTheme(document.documentElement.dataset.theme || 'dark', false);
-refreshIcons();
+(async () => {
+  applyTheme(document.documentElement.dataset.theme || 'dark', false);
+  refreshIcons();
   // 重新读取设置：提示词留空时后端会回填内置文本，页面立即展示实际生效的内容。
-  await loadSettings();
-initDash();
+  try {
+    await loadSettings();
+  } catch (e) {
+    console.warn('[设置] 启动加载失败', e);
+  }
+  initSvgAlertAudio();
+  startSvgAlertPolling();
+  initDash();
+})();
 </script>
 </body>
 </html>

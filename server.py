@@ -101,6 +101,9 @@ def load_settings(con):
         "svg_review_reasoning_effort": "low",
         "svg_review_retry_count": str(svg_review.DEFAULT_REVIEW_RETRY_COUNT),
         "svg_review_prompt": "",
+        # SVG 低分声音告警：新完成记录低于阈值时前端播报，同批只响一次。
+        "svg_score_alert_enabled": "1",
+        "svg_score_alert_threshold": "70",
     }
     # 首次运行时用 config.json 的 settings 初始化缺省值
     rows = dict(con.execute("SELECT key, value FROM settings").fetchall())
@@ -150,6 +153,8 @@ def load_settings(con):
         "svg_review_reasoning_effort": merged["svg_review_reasoning_effort"],
         "svg_review_retry_count": int(merged["svg_review_retry_count"]),
         "svg_review_prompt": (merged["svg_review_prompt"] or "").strip() or svg_review.DEFAULT_REVIEW_PROMPT,
+        "svg_score_alert_enabled": merged["svg_score_alert_enabled"] == "1",
+        "svg_score_alert_threshold": float(merged["svg_score_alert_threshold"]),
         "last_auto_date": merged.get("last_auto_date", ""),
     }
 
@@ -960,6 +965,9 @@ class SettingsIn(BaseModel):
     svg_review_reasoning_effort: ReasoningEffort | None = None
     svg_review_retry_count: int | None = Field(default=None, ge=0, strict=True)
     svg_review_prompt: str | None = None
+    # 低分声音告警设置；缺省表示不修改。
+    svg_score_alert_enabled: bool | None = None
+    svg_score_alert_threshold: float | None = Field(default=None, ge=0, le=100)
 
 
 class QuestionIn(BaseModel):
@@ -1311,6 +1319,12 @@ def update_settings(body: SettingsIn):
         if prompt in svg_review.BUILT_IN_REVIEW_PROMPTS:
             prompt = ""
         save_setting(con, "svg_review_prompt", prompt)
+    if body.svg_score_alert_enabled is not None:
+        save_setting(con, "svg_score_alert_enabled", 1 if body.svg_score_alert_enabled else 0)
+        print(f"[设置] SVG 低分声音告警已{'开启' if body.svg_score_alert_enabled else '关闭'}")
+    if body.svg_score_alert_threshold is not None:
+        save_setting(con, "svg_score_alert_threshold", body.svg_score_alert_threshold)
+        print(f"[设置] SVG 低分告警阈值已更新：{body.svg_score_alert_threshold:g} 分")
     # 周期或时段变更后，立即按新配置重算下一次自动生成时间。
     if body.svg_interval_minutes is not None or body.svg_time_windows is not None:
         current = load_settings(con)
