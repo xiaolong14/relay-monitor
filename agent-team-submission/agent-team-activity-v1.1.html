@@ -1,0 +1,719 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>relay-monitor × Agent Team 活动文档 v1.1</title>
+<style>
+:root{
+  --ink:#20242a; --muted:#5d6672; --soft:#7b8490;
+  --paper:#f6f3ec; --card:#fffdf9; --line:#e2dccf;
+  --accent:#2f6f62; --accent-soft:#e7f0ec;
+  --rust:#a9542f; --rust-soft:#f7eae2;
+  --code-bg:#24282f; --code-ink:#e9e6df;
+  --shadow:0 1px 2px rgba(32,36,42,.05),0 12px 30px rgba(32,36,42,.06);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0; background:var(--paper); color:var(--ink);
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+  font-size:16px; line-height:1.9; -webkit-font-smoothing:antialiased;
+}
+.page{max-width:980px; margin:0 auto; padding:54px 30px 90px}
+.doc-header{
+  background:linear-gradient(180deg,#fffdf9 0%,#fbf8f1 100%);
+  border:1px solid var(--line); border-radius:14px;
+  padding:38px 40px 30px; box-shadow:var(--shadow); margin-bottom:30px;
+}
+.kicker{
+  display:inline-block; font-size:12px; letter-spacing:.12em; color:var(--accent);
+  background:var(--accent-soft); border:1px solid #cfe0da; border-radius:999px;
+  padding:4px 10px; margin-bottom:16px; font-weight:600;
+}
+h1{
+  font-size:34px; line-height:1.35; margin:0 0 14px; letter-spacing:.005em;
+  font-weight:750; color:#1b1f24;
+}
+h1 + p{color:var(--muted); font-size:14px; line-height:1.9; margin:0}
+h2{
+  font-size:24px; line-height:1.45; margin:52px 0 16px; padding-left:13px;
+  border-left:4px solid var(--accent); font-weight:720; color:#1c2228;
+}
+h3{
+  font-size:18px; line-height:1.55; margin:30px 0 10px; color:#283038;
+  font-weight:700;
+}
+p{margin:12px 0; color:#2b3037}
+strong{color:#15191e}
+a{color:var(--accent); text-decoration:none; border-bottom:1px solid #b9d2c9}
+a:hover{color:#1f554a; border-bottom-color:var(--accent)}
+ul,ol{padding-left:1.5em; margin:12px 0}
+li{margin:7px 0}
+hr{border:0; height:1px; background:var(--line); margin:44px 0}
+blockquote{
+  margin:20px 0; padding:14px 18px; color:#4b3a30;
+  background:var(--rust-soft); border-left:4px solid var(--rust); border-radius:0 8px 8px 0;
+}
+code{
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+  font-size:.88em; background:#eee9df; color:#4a3428; padding:2px 5px; border-radius:4px;
+  word-break:break-word;
+}
+pre{
+  background:var(--code-bg); color:var(--code-ink); padding:16px 18px;
+  border-radius:10px; overflow:auto; line-height:1.65; margin:18px 0;
+}
+pre code{background:transparent; color:inherit; padding:0; font-size:13.5px}
+.table-wrap{overflow-x:auto}
+table{
+  width:100%; border-collapse:collapse; margin:18px 0 24px;
+  background:var(--card); border:1px solid var(--line); border-radius:10px;
+  overflow:hidden; font-size:14.5px; line-height:1.7;
+}
+thead th{
+  background:#efeae0; color:#2b3037; text-align:left; font-weight:700;
+  padding:11px 13px; border-bottom:1px solid #d8d0c1; white-space:nowrap;
+}
+tbody td{padding:11px 13px; border-bottom:1px solid #eee8dc; vertical-align:top}
+tbody tr:last-child td{border-bottom:0}
+tbody tr:nth-child(even){background:#fcfaf5}
+.flow-table th:first-child,.flow-table td:first-child,
+.flow-table th:nth-child(2),.flow-table td:nth-child(2){white-space:nowrap}
+.eval-table th:nth-child(3),.eval-table td:nth-child(3){white-space:nowrap}
+.batch-table{table-layout:fixed}
+.batch-table th:nth-child(1),.batch-table td:nth-child(1){width:84px;white-space:nowrap}
+.batch-table th:nth-child(2),.batch-table td:nth-child(2){width:96px}
+.batch-table th:nth-child(3),.batch-table td:nth-child(3){width:120px}
+.batch-table th:nth-child(5),.batch-table td:nth-child(5){width:190px}
+.batch-table td:nth-child(5) code{white-space:nowrap}
+.toc-card{
+  background:var(--card); border:1px solid var(--line); border-radius:12px;
+  padding:20px 24px; margin:30px 0 8px; box-shadow:var(--shadow);
+}
+.toc-title{font-size:13px; letter-spacing:.12em; color:var(--soft); font-weight:700; margin-bottom:8px}
+.toc-card ul{list-style:none; padding-left:0; margin:0; columns:2; column-gap:36px}
+.toc-card ul ul{padding-left:14px; columns:1; margin-top:2px}
+.toc-card li{margin:5px 0; break-inside:avoid}
+.toc-card a{border-bottom:0; color:#3d4650; font-size:14px}
+.toc-card a:hover{color:var(--accent)}
+.toc-card > ul > li > a{font-weight:600}
+.doc-footer{
+  margin-top:56px; padding-top:20px; border-top:1px solid var(--line);
+  color:var(--soft); font-size:13px; line-height:1.8;
+}
+.doc-footer strong{color:var(--muted)}
+@media (max-width:700px){
+  .page{padding:24px 15px 60px}
+  .doc-header{padding:26px 22px 22px; border-radius:12px}
+  h1{font-size:27px}
+  h2{font-size:21px; margin-top:40px}
+  body{font-size:15.5px}
+  table{font-size:13px}
+  thead th,tbody td{padding:9px 9px}
+  .batch-table{table-layout:auto}
+  .batch-table th:nth-child(1),.batch-table td:nth-child(1),
+  .batch-table th:nth-child(2),.batch-table td:nth-child(2),
+  .batch-table th:nth-child(3),.batch-table td:nth-child(3),
+  .batch-table th:nth-child(5),.batch-table td:nth-child(5){width:auto}
+  .batch-table td:nth-child(5) code{white-space:normal}
+  .toc-card ul{columns:1}
+}
+@media print{
+  body{background:#fff}
+  .page{max-width:none; padding:0}
+  .doc-header,.toc-card,table{box-shadow:none}
+  a{color:inherit; border-bottom:0}
+  h2{page-break-after:avoid}
+  table{page-break-inside:auto}
+  tr{page-break-inside:avoid}
+}
+</style>
+</head>
+<body>
+<div class="page">
+<header class="doc-header">
+<div class="kicker">TRAE Agent Team · 活动参与材料</div>
+<h1>relay-monitor × Agent Team 活动文档 v1.1</h1>
+<p><strong>项目</strong>：xiaolong14/relay-monitor（main 分支）<br />
+<strong>活动</strong>：TRAE「Agent Team」有奖测评（投稿期 2026-12-14 至 12-27）<br />
+<strong>方向</strong>：实践 + 测评<br />
+<strong>版本</strong>：v1.1（2026-12-18）<br />
+<strong>状态</strong>：定稿，待人工确认后发布<br />
+<strong>记录人</strong>：活动参与员</p>
+</header>
+<main class="content">
+<nav class="toc-card" aria-label="目录"><div class="toc-title">目录</div><div class="toc">
+<ul>
+<li><a href="#v10-v11">版本变更点（v1.0 → v1.1）</a></li>
+<li><a href="#1">1. 活动信息与合规检查</a></li>
+<li><a href="#2-agent-flow">2. 团队与 Agent Flow</a></li>
+<li><a href="#3">3. 需求评估</a></li>
+<li><a href="#4">4. 跑偏与纠偏</a></li>
+<li><a href="#5">5. 四批改动</a></li>
+<li><a href="#6">6. 测试与交付</a></li>
+<li><a href="#7">7. 不好用的地方</a></li>
+<li><a href="#8">8. 证据清单</a></li>
+<li><a href="#9">9. 发布步骤</a></li>
+<li><a href="#10">10. 可复用清单</a></li>
+<li><a href="#11_1">11. 待补与风险</a></li>
+<li><a href="#12_1">12. 整体评价</a></li>
+</ul>
+</div>
+</nav>
+<h2 id="v10-v11">版本变更点（v1.0 → v1.1）</h2>
+<ol>
+<li>时间线改为「15 号傍晚组队，16 号凌晨收尾」；补齐 12-15 18:23 首版需求评估、19:11 第一版 SVG 标注实现、12-16 01:01–01:32 低分告警与两次修复、01:38–01:42 合并、01:48 补丁提交五个锚点。</li>
+<li>告警需求明确为后来追加，不在首轮三项评估内；首轮评估实际列 7 项，3 项核心需求 + 4 条体验建议全部列出。</li>
+<li>第四批写成整批：26dca69 + ca887c1 + c101aa6，三轮测试后通过；低分提示音 3 秒保留（<code>const duration = 3</code>）。</li>
+<li>集成分支 HEAD 以 b89df9f 为准；4600a3a 只在证据说明里作为「最后一个代码合并提交」出现；基线 main 为 4460c14。</li>
+<li>交付口径改为「没有并进 main，最后用补丁交付」；补丁 248,784 字节（约 243 KiB），<code>git apply --check</code> 在干净 main 上通过。</li>
+<li>resvg-py 只写「2 个环境依赖错误，与本次改动无关」，不做过度归因；测试口径统一为 Ran 177 tests，errors=2，skipped=1。</li>
+<li>2.2 节 Agent Flow 运行记录由 v1.0 的「待补」改为按运行产物还原。</li>
+<li>1.1 合规检查清单、第 8 章证据清单、待补状态按本次实际复核结果更新：活动要求已复核、事实已核对、用户已确认口径，待补项仅剩客户端截图与发布后回填。</li>
+<li>公开投稿稿删除「标题备选」「事实口径」两节，不出现内部核对材料；本活动文档保留复核记录，供团队内部追溯。</li>
+<li>新增 5 条可复用清单。</li>
+</ol>
+<hr />
+<h2 id="1">1. 活动信息与合规检查</h2>
+<h3 id="11">1.1 合规检查清单</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>活动硬性要求</th>
+<th>当前状态</th>
+<th>证据或说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>发在「技巧分享」板块</td>
+<td>待发布执行</td>
+<td>发布步骤第 1 步固定为「技巧分享」</td>
+</tr>
+<tr>
+<td>在编辑器手动添加标签「Agent Team测评」</td>
+<td>待发布执行</td>
+<td>标签只能手动加，正文不放标签占位</td>
+</tr>
+<tr>
+<td>正文不少于 100 字</td>
+<td>已满足</td>
+<td>投稿稿正文约 1023 个汉字（去空白约 1668 字符）</td>
+</tr>
+<tr>
+<td>基于真实运行记录</td>
+<td>已满足</td>
+<td>提交哈希、合并时间、测试输出、补丁字节数均可核对</td>
+</tr>
+<tr>
+<td>标明方向</td>
+<td>已满足</td>
+<td>方向：实践 + 测评</td>
+</tr>
+<tr>
+<td>附截图或产物且脱敏</td>
+<td>部分满足</td>
+<td>补丁、测试输出、Git 图可附；客户端 BUG-001 截图待补；发布前统一脱敏</td>
+</tr>
+<tr>
+<td>不泄露站点名、Base URL、IP、Key、沙箱路径</td>
+<td>已复核</td>
+<td>正文与证据表不含这些信息；截图附件发布前逐张打码</td>
+</tr>
+<tr>
+<td>未经用户确认不对外发布</td>
+<td>已确认</td>
+<td>用户已确认「只修硬事实，体验保留」；发布动作仍待人工确认</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="12">1.2 方向与主题</h3>
+<p>方向选「实践 + 测评」：实践是因为这次真的改了 relay-monitor 的代码，有四批提交、集成和补丁；测评是因为记录了 Agent Team 在需求评估、并行实现、测试验收、人工确认这些环节里的实际表现，包括不好用的地方。</p>
+<p>主题不写成「Agent Team 有多强」，只写「用它真改了一个开源项目，哪些环节有用，哪些环节掉链子」。</p>
+<hr />
+<h2 id="2-agent-flow">2. 团队与 Agent Flow</h2>
+<h3 id="21">2.1 角色分工</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>角色</th>
+<th>实际职责</th>
+<th>主要交付</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>用户（需求方 / 人工确认）</td>
+<td>提需求；在人工确认节点确认口径；决定是否发布</td>
+<td>需求描述、定稿口径「只修硬事实，体验保留」</td>
+</tr>
+<tr>
+<td>产品经理</td>
+<td>需求评估、方案取舍、四批实现、集成、补丁交付、复跑测试与事实核对</td>
+<td>需求评估文档、产品版规划、SVG 现状说明、四批代码、集成分支、补丁</td>
+</tr>
+<tr>
+<td>活动参与员</td>
+<td>记录过程、整理证据、复核活动要求与脱敏、写 v1.0 / v1.1 文档、发布清单</td>
+<td>活动文档 v1.0 / v1.1、投稿稿、发布清单</td>
+</tr>
+<tr>
+<td>工程角色</td>
+<td>团队配置中存在，但本轮没有实际派活</td>
+<td>无；代码由产品经理直接实现（用户体验记录，见第 7 章）</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="22-agent-flowrelay-monitor">2.2 Agent Flow「relay-monitor 需求迭代与验收」运行记录</h3>
+<p>v1.0 里这一节标注为「待补」。本次按仓库产物、提交时间和文档时间还原如下；没有读取逐条对话记录，时间点以提交时间为准。</p>
+<div class="table-wrap"><table class="flow-table">
+<thead>
+<tr>
+<th>节点</th>
+<th>时间</th>
+<th>实际发生</th>
+<th>产物 / 证据</th>
+<th>交接</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. 需求接收</td>
+<td>12-15 傍晚</td>
+<td>用户提出 3 项核心需求，并一并给出体验建议</td>
+<td>需求描述</td>
+<td>用户 → 产品经理</td>
+</tr>
+<tr>
+<td>2. 只读评估</td>
+<td>12-15 18:23</td>
+<td>产品经理只读代码，列 7 项（3 核心 + 4 建议），给出两条关键结论</td>
+<td><code>product-review/2026-12-15-relay-monitor-requirements-assessment.md</code>（提交 9d44e64）</td>
+<td>产品经理 → 用户</td>
+</tr>
+<tr>
+<td>3. 补充与澄清</td>
+<td>12-15 18:32–18:37</td>
+<td>产出产品版规划；补一份 SVG 画面评分现状说明，明确评分链路与缺口</td>
+<td>产品版规划（提交 71337d8）、<code>docs/svg-visual-review-current-state.md</code>（提交 b04540f）</td>
+<td>产品经理 → 用户</td>
+</tr>
+<tr>
+<td>4. 并行实现</td>
+<td>12-15 19:11–19:46</td>
+<td>三条线推进：SVG 评分标注、模型缓存 + 同渠道并发、日报 / 恢复 / 通知</td>
+<td>首版 SVG 标注实现（19:11，6fae7f9）；第 1 批定稿 a61b1b8（01:03）；72a0047；e10d273</td>
+<td>产品经理 → 集成分支</td>
+</tr>
+<tr>
+<td>5. 追加需求</td>
+<td>12-16 01:01–01:32</td>
+<td>追加低分声音告警；两轮修复：点击定位与音频解锁、刷新后入口</td>
+<td>26dca69、ca887c1、c101aa6</td>
+<td>产品经理 → 集成分支</td>
+</tr>
+<tr>
+<td>6. 集成</td>
+<td>12-16 01:38–01:42</td>
+<td>四次合并，按顺序合入四批</td>
+<td>5de3a92、c00524f、725f338、4600a3a</td>
+<td>集成分支</td>
+</tr>
+<tr>
+<td>7. 测试</td>
+<td>12-16；定稿前复跑</td>
+<td>告警三轮测试；全量复跑 Ran 177 tests</td>
+<td>测试输出（errors=2，skipped=1）</td>
+<td>产品经理 → 活动参与员</td>
+</tr>
+<tr>
+<td>8. 补丁交付</td>
+<td>12-16 01:48</td>
+<td>集成分支 HEAD b89df9f 提交补丁文件；main 保持 4460c14</td>
+<td>补丁 248,784 字节；<code>git apply --check</code> 通过</td>
+<td>产品经理 → 用户</td>
+</tr>
+<tr>
+<td>9. 口径确认</td>
+<td>定稿前</td>
+<td>用户在人工确认节点确认「只修硬事实，体验保留」</td>
+<td>确认口径</td>
+<td>用户 → 活动参与员</td>
+</tr>
+<tr>
+<td>10. 文档定稿</td>
+<td>12-18</td>
+<td>活动参与员按定稿口径升版 v1.1</td>
+<td>本文件、投稿稿、发布清单</td>
+<td>活动参与员 → 用户</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>人工确认节点</strong></p>
+<ul>
+<li>节点 A：发布口径确认（已完成）。用户确认「只修硬事实，体验保留」，不同意改写体验立场。</li>
+<li>节点 B：发布确认（待执行）。帖子预览、附件脱敏、发布清单全部过完后，由用户确认再点发布。</li>
+</ul>
+<p><strong>交接说明</strong></p>
+<ul>
+<li>产品经理交给活动参与员的是可核对的产物：提交哈希、评估文档、测试结果、补丁字节数。</li>
+<li>活动参与员交给用户的是 v1.0 / v1.1 草稿和证据清单。</li>
+<li>用户交给活动参与员的是定稿口径，不是新的需求。</li>
+</ul>
+<hr />
+<h2 id="3">3. 需求评估</h2>
+<p>首轮评估列了 7 项，不是 3 项。3 项核心需求加 4 条体验建议，原文如下：</p>
+<div class="table-wrap"><table class="eval-table">
+<thead>
+<tr>
+<th>序号</th>
+<th>项目</th>
+<th>类型</th>
+<th>评估结论</th>
+<th>优先级</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>评分错判标注与基线隔离</td>
+<td>核心需求</td>
+<td>值得做，拆成「标注与基线隔离」和「训练集」两阶段；当前没有可训练模型，先做校准集与回归集</td>
+<td>P0（标注 / 基线隔离），训练 P2</td>
+</tr>
+<tr>
+<td>2</td>
+<td>模型列表缓存</td>
+<td>核心需求</td>
+<td>值得做；缓存的是上游模型清单，不是本地权重</td>
+<td>P1</td>
+</tr>
+<tr>
+<td>3</td>
+<td>同渠道并发生成</td>
+<td>核心需求</td>
+<td>值得做，但不能直接拆掉限制，要有每渠道上限、全局上限和排队</td>
+<td>P1</td>
+</tr>
+<tr>
+<td>4</td>
+<td>日报 HTML + Markdown</td>
+<td>体验建议</td>
+<td>值得做，当前只有 HTML</td>
+<td>P1</td>
+</tr>
+<tr>
+<td>5</td>
+<td>逐题证据快照</td>
+<td>体验建议</td>
+<td>值得做，是标注的前置能力；逐题原始响应会被下一次评测覆盖</td>
+<td>P0（与 1 合并）</td>
+</tr>
+<tr>
+<td>6</td>
+<td>评测任务重启恢复</td>
+<td>体验建议</td>
+<td>可以延后；任务状态只在内存，重启会丢</td>
+<td>P2</td>
+</tr>
+<tr>
+<td>7</td>
+<td>异常主动通知</td>
+<td>体验建议</td>
+<td>可以延后；当前没有 webhook、邮件或站内通知</td>
+<td>P2</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>两条结论保留原意</strong></p>
+<ol>
+<li>「模型」指上游模型清单。渠道配置里的 <code>model</code> 是上游模型 ID；前端「拉取模型」拉的是上游 <code>/models</code> 返回的候选列表。已选模型本来就会持久化，重启丢的是候选列表，不是本地权重。</li>
+<li>错判会作为 7 天基线中的一天继续影响判定。错判先影响当天聚合分，再进入 <code>scores_before</code> 的滑动窗口，直到滑出窗口才消失；一次低分错判会把基线拉低，一次高分错判会把基线拉高，两个方向都会发生。</li>
+</ol>
+<p><strong>告警是后来追加的</strong></p>
+<p>低分声音告警不在首轮 7 项里，也不在首轮三项核心评估里。它是在实现和试用过程中追加的需求，对应第四批 26dca69 + ca887c1 + c101aa6。首轮评估里的第 7 项「异常主动通知」是 webhook 方向的通用建议，和后来的低分声音告警不是同一件事。</p>
+<hr />
+<h2 id="4">4. 跑偏与纠偏</h2>
+<p>第一轮评估把两个容易照字面做的地方纠了回来。这两处如果不纠，做出来会出事：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>字面做法</th>
+<th>为什么不能照字面做</th>
+<th>实际做法</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>第一期就做「训练集」</td>
+<td>当前判分主要靠规则：数字答案数值匹配、文本答案 <code>contains</code>、编程题本地执行，没有可训练的模型参数；直接承诺训练，最后只能存数据，无法验证效果</td>
+<td>先做校准集和回归集：人工标注、题目、原始回答、自动分、原因能存、能查、能导出 JSONL；训练作为后续可选项</td>
+</tr>
+<tr>
+<td>同一渠道想开几个就开几个</td>
+<td>会重复扣费；上游会限流甚至封禁；全局执行位被一个渠道占满，其他渠道更慢</td>
+<td>每渠道默认 2 个、全局默认 6 个；超出排队，不直接拒绝；10 秒内同渠道重复提交去重</td>
+</tr>
+</tbody>
+</table></div>
+<p>这两处纠偏直接影响了第二批的实现：缓存有 TTL 和手动刷新，并发有上限、FIFO 排队和去重窗口，不是把限制简单删掉。</p>
+<hr />
+<h2 id="5">5. 四批改动</h2>
+<p>按合并顺序编号。提交时间以 Git 记录为准。</p>
+<div class="table-wrap"><table class="batch-table">
+<thead>
+<tr>
+<th>批次</th>
+<th>提交</th>
+<th>提交时间</th>
+<th>改了什么</th>
+<th>测试</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>第 1 批</td>
+<td>a61b1b8</td>
+<td>12-16 01:03（首版 12-15 19:11，6fae7f9）</td>
+<td>SVG 画面评分人工标注与样本库：评分渲染图落盘；标注时快照渲染图、SVG、分数与评分参数；样本库按渠道 / 模型 / 时间筛选并导出 JSONL；结果表常显渠道、绘画 / 评分模型、分数与推理强度</td>
+<td><code>test_svg_annotations</code></td>
+</tr>
+<tr>
+<td>第 2 批</td>
+<td>72a0047</td>
+<td>12-15 19:31</td>
+<td>模型清单缓存与同渠道并发：服务端缓存 30 分钟，支持手动刷新，上游失败回退旧列表；每渠道默认 2、全局 6，FIFO 排队，10 秒内重复提交去重，队列位置可见</td>
+<td><code>test_model_cache</code>、<code>test_svg_queue</code></td>
+</tr>
+<tr>
+<td>第 3 批</td>
+<td>e10d273</td>
+<td>12-15 19:46</td>
+<td>日报 HTML + Markdown 双格式，两种格式共用同一份报表上下文；评测任务持久化与重启恢复；webhook 异常通知</td>
+<td><code>test_report_formats</code>、<code>test_eval_tasks</code>、<code>test_notify</code></td>
+</tr>
+<tr>
+<td>第 4 批</td>
+<td>26dca69 + ca887c1 + c101aa6</td>
+<td>12-16 01:01 / 01:20 / 01:32</td>
+<td>SVG 低分声音告警：阈值默认 70；新完成记录低于阈值时顶部提示并播放约 3 秒提示音；同批多条只响一次；首次拉取只建立基线，避免刷新时对历史低分连环告警；点击提示滚动定位到记录并高亮；音频只允许显式解锁；刷新后重新提供声音入口</td>
+<td>设置项测试 + 浏览器实测</td>
+</tr>
+</tbody>
+</table></div>
+<p>第 4 批是追加需求，改动集中在 <code>server.py</code>、<code>static/index.html</code> 和设置项，三次提交对应三轮测试。</p>
+<hr />
+<h2 id="6">6. 测试与交付</h2>
+<h3 id="61">6.1 告警的三轮测试</h3>
+<ol>
+<li>第一轮：提示音能响，但点顶部提示没有精确滚到对应记录；另外页面上任意点击就能解锁音频，等于绕过了浏览器的显式手势限制。</li>
+<li>第二轮（ca887c1）：点击提示后滚动到对应记录，整行高亮约 3 秒；音频只允许从「开启声音」按钮或设置页试听解锁。</li>
+<li>第三轮：发现刷新后静音、声音入口消失，旧的忽略标记还在；c101aa6 改成刷新后重新提供入口，复测通过。</li>
+</ol>
+<p>提示音时长 3 秒属实，代码里是 <code>const duration = 3</code>。同批多条低分只响一次，避免连环响。</p>
+<h3 id="62">6.2 全量测试</h3>
+<ul>
+<li>口径：Ran 177 tests，errors=2，skipped=1。</li>
+<li>2 个 error 是环境依赖错误（resvg-py），与本次改动无关。</li>
+<li>skipped=1 为既有跳过项。</li>
+</ul>
+<h3 id="63">6.3 页面脚本检查</h3>
+<ul>
+<li>main 的 <code>static/index.html</code> 第 1930–1936 行，<code>saveSettings()</code> 里 <code>const body</code> 没有闭合，后面的属性被写到了函数外面。</li>
+<li>对 main 抽出的内联脚本执行 <code>node --check</code>，报 <code>SyntaxError: Unexpected identifier 'drawingPrompt'</code>。</li>
+<li>四批分支 tip（a61b1b8、72a0047、e10d273、c101aa6）以及集成分支 HEAD b89df9f 都通过 <code>node --check</code>。</li>
+</ul>
+<h3 id="64">6.4 集成与补丁</h3>
+<ul>
+<li>四批合并时间：5de3a92（01:38:21）、c00524f（01:40:52）、725f338（01:41:27）、4600a3a（01:42:59）。</li>
+<li>集成分支 HEAD：b89df9f（01:48:26）。它只新增了补丁文件，最后一个代码合并提交是 4600a3a。</li>
+<li>main 基线：4460c14，没有并进 main。</li>
+<li>交付方式：补丁 248,784 字节（约 243 KiB）；在干净 main 上 <code>git apply --check</code> 通过。</li>
+<li>准确说法是「没有并进 main，最后用补丁交付」。</li>
+</ul>
+<hr />
+<h2 id="7">7. 不好用的地方</h2>
+<h3 id="71-bug-001">7.1 客户端 BUG-001</h3>
+<p>用 Agent Team 的过程中，我遇到过一次客户端 BUG-001。只遇到一次，没有独立复现，也没有看到官方结论，所以这里只当个人体验记录，不当成已确认缺陷，也不写成项目代码的问题。</p>
+<p>配图位标注「截图待补」。原计划的两张截图（主界面、输入框特写）在仓库和工作区都找不到，本次不虚构附件，也不写不存在的路径。</p>
+<h3 id="72">7.2 产品经理自己下场写代码</h3>
+<p>团队配置里有工程角色，但这轮实际是产品经理自己下场写代码，没有把活派给工程师；有些地方是我提醒之后才改的。这是使用体验描述，不是对角色分工的指控。</p>
+<h3 id="73">7.3 残留小瑕疵</h3>
+<p>还剩一个小瑕疵，不影响使用。不把它包装成已解决。</p>
+<hr />
+<h2 id="8">8. 证据清单</h2>
+<h3 id="81">8.1 发布前怎么核了一遍</h3>
+<ol>
+<li>活动参与员复核：活动硬性要求（板块、标签、方向、正文≥100 字、证据清单）、脱敏项、方向标注、附件清单。</li>
+<li>产品经理核对事实：对照 GitHub 分支与提交、产品评估文档；复跑 177 项测试；检查 main 与集成版的页面脚本；检查补丁能否 apply。没有读取逐条对话记录，以仓库产物为准。</li>
+<li>用户在人工确认节点确认：「只修硬事实，体验保留」。</li>
+<li>活动参与员按该口径定稿 v1.1。</li>
+</ol>
+<p>能核对的都落到提交、字节数和测试输出上，没有靠聊天记录补证据。</p>
+<h3 id="82">8.2 证据表</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>证据</th>
+<th>内容</th>
+<th>状态</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>首版需求评估</td>
+<td>2026-12-15 18:23，<code>product-review/2026-12-15-relay-monitor-requirements-assessment.md</code>（提交 9d44e64），7 项 + 两条结论</td>
+<td>已核对</td>
+</tr>
+<tr>
+<td>SVG 现状说明</td>
+<td>2026-12-15 18:37，<code>docs/svg-visual-review-current-state.md</code>（提交 b04540f）</td>
+<td>已核对</td>
+</tr>
+<tr>
+<td>第 1 批</td>
+<td>a61b1b8，12-16 01:03</td>
+<td>已在 GitHub</td>
+</tr>
+<tr>
+<td>第 2 批</td>
+<td>72a0047，12-15 19:31</td>
+<td>已在 GitHub</td>
+</tr>
+<tr>
+<td>第 3 批</td>
+<td>e10d273，12-15 19:46</td>
+<td>已在 GitHub</td>
+</tr>
+<tr>
+<td>第 4 批</td>
+<td>26dca69（01:01）、ca887c1（01:20）、c101aa6（01:32）</td>
+<td>已在 GitHub</td>
+</tr>
+<tr>
+<td>合并提交</td>
+<td>5de3a92、c00524f、725f338、4600a3a；最后一个代码合并提交为 4600a3a</td>
+<td>已核对</td>
+</tr>
+<tr>
+<td>集成分支 HEAD</td>
+<td>b89df9f（01:48:26），只新增补丁文件</td>
+<td>已核对</td>
+</tr>
+<tr>
+<td>main 基线</td>
+<td>4460c14，未并 main</td>
+<td>已核对</td>
+</tr>
+<tr>
+<td>补丁</td>
+<td>248,784 字节（约 243 KiB），干净 main 上 <code>git apply --check</code> 通过</td>
+<td>已核对</td>
+</tr>
+<tr>
+<td>全量测试</td>
+<td>Ran 177 tests，errors=2（resvg-py 环境依赖），skipped=1</td>
+<td>已复跑</td>
+</tr>
+<tr>
+<td>页面脚本</td>
+<td>main 第 1930–1936 行 <code>const body</code> 未闭合，<code>node --check</code> 报 <code>Unexpected identifier 'drawingPrompt'</code>；四批 tip 与 b89df9f 通过</td>
+<td>已核对</td>
+</tr>
+<tr>
+<td>客户端 BUG-001</td>
+<td>我遇到一次，未独立复现，未确认</td>
+<td>截图待补</td>
+</tr>
+<tr>
+<td>发布后回填</td>
+<td>帖子链接、板块与标签截图</td>
+<td>待发布</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="83">8.3 待补状态</h3>
+<ul>
+<li>已复核：活动硬性要求、脱敏项、方向标注、证据清单。</li>
+<li>已核对：提交、合并时间、补丁字节数、测试口径、页面脚本检查。</li>
+<li>已确认：用户确认「只修硬事实，体验保留」。</li>
+<li>仍待补：客户端 BUG-001 截图；发布后的链接与板块 / 标签截图回填。</li>
+<li>不再单列：Flow 配置截图、Git 时间截图、测试输出截图。时间线用提交哈希与时间表代替，测试用文本输出代替，Flow 按运行产物还原。</li>
+</ul>
+<hr />
+<h2 id="9">9. 发布步骤</h2>
+<ol>
+<li>登录论坛。</li>
+<li>进入「技巧分享」板块（必须，不发其他板块）。</li>
+<li>新建话题。</li>
+<li>填标题：<code>用 Agent Team 真改了一个开源项目：4 批提交、3 轮测试，还有 1 个客户端 bug</code>。</li>
+<li>填正文：复制投稿稿，保留「方向：实践 + 测评」。</li>
+<li>在编辑器手动添加标签「Agent Team测评」（标签不会自动带，必须手动加）。</li>
+<li>标注方向：实践 + 测评。</li>
+<li>上传附件：补丁、测试输出、Git 图、打码截图；客户端 BUG-001 截图未找到，正文已写「截图待补」，不要上传替代图。</li>
+<li>预览：检查排版、表格、代码块、链接和图片。</li>
+<li>过发布清单：正文≥100 字、板块、标签、方向、附件、脱敏逐项打勾。</li>
+<li>人工确认后发布：由用户确认再点发布，不抢发。</li>
+<li>发布后确认板块与标签，回填帖子链接、板块截图、标签截图。</li>
+</ol>
+<hr />
+<h2 id="10">10. 可复用清单</h2>
+<ol>
+<li><strong>仓库禁区先划清</strong>：评估阶段只读，不碰 <code>data/</code>、<code>generated/</code>、<code>reports/</code>、<code>logs/</code>；运行产物不入库，密钥不进文档。</li>
+<li><strong>产品经理先复述需求再派活</strong>：把「模型」「评分」「训练集」这类容易歧义的词先对齐；这次「模型」指上游模型清单，「训练集」改成校准集 / 回归集，都是复述后纠回来的。</li>
+<li><strong>测试独立验收，UI 必须浏览器实测</strong>：点击定位、音频解锁、刷新后入口，这些单元测试测不出来；告警三轮测试全靠浏览器实测。</li>
+<li><strong>分支加补丁双保险</strong>：代码合进集成分支，同时用补丁交付；补丁先在干净 main 上 <code>git apply --check</code>，不靠「应该能打上」。</li>
+<li><strong>发布前人工确认加脱敏</strong>：板块、标签、方向、附件逐项确认；站点名、Base URL、IP、Key、路径逐张打码。</li>
+</ol>
+<hr />
+<h2 id="11_1">11. 待补与风险</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>项目</th>
+<th>状态</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>客户端 BUG-001 截图</td>
+<td>待补</td>
+<td>原计划两张截图在仓库和工作区都找不到；不虚构附件、不写假路径</td>
+</tr>
+<tr>
+<td>发布后回填</td>
+<td>待发布</td>
+<td>帖子链接、板块与标签截图，发布后补</td>
+</tr>
+<tr>
+<td>附件脱敏</td>
+<td>待执行</td>
+<td>截图可能带站点名、Base URL、IP、Key，上传前逐张打码</td>
+</tr>
+<tr>
+<td>草稿公开</td>
+<td>禁止</td>
+<td>未经用户确认不发布，草稿不发群、不发公开链接</td>
+</tr>
+<tr>
+<td>BUG-001 结论</td>
+<td>未确认</td>
+<td>只有一次个人遇到，没有独立复现，也没有官方结论；不写成已确认缺陷</td>
+</tr>
+</tbody>
+</table></div>
+<hr />
+<h2 id="12_1">12. 整体评价</h2>
+<p>这次 Agent Team 是真把活干了：需求评估、并行分支、集成、测试、补丁都在 15 号傍晚到 16 号凌晨这段时间里跑完，产物能对上提交和时间。四批改动里，第 4 批告警改了三轮才过，说明测试不是走过场；177 项全量测试和页面脚本检查也留下了能复核的口径。</p>
+<p>问题同样明显：范围收得不够快，「训练集」和「并发」两处先按字面评估，纠偏花了一轮；产品经理自己下场写代码，没有把活派给工程师；客户端 BUG-001 只遇到一次，没能复现；最后代码没有并进 main，只能用补丁交付。这些不影响「真改了」这个结论，但会影响复用时的预期。</p>
+<p>如果下次还用 Agent Team 做类似项目，我会先让它复述需求、先划仓库禁区、先约定测试验收方式，再让它动代码。这样能少一轮跑偏。</p>
+</main>
+<footer class="doc-footer">
+<p><strong>说明</strong>：本文档为活动参与材料，记录团队组建、需求评估、四批改动、测试与人工确认过程；未经用户确认不对外发布。公开投稿稿见同目录的 submission-final.md。</p>
+</footer>
+</div>
+</body>
+</html>
